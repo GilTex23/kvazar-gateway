@@ -1,0 +1,26 @@
+# Compare the release-asset digest and the publisher's checksum attachment.
+schema = 1
+
+[xray]
+version = "26.11.9"
+publisher = "XTLS/Xray-core"
+
+[xray.amd64]
+url = "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"
+sha256 = "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+
+[xray.arm64]
+url = "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-arm64-v8a.zip"
+sha256 = "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be"
+
+[geoip]
+version = "202612012205"
+publisher = "Loyalsoldier/v2ray-rules-dat"
+url = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/202612012205/geoip.dat"
+sha256 = "9dc8e7de8db8300ce27b606f4a30632265713d2f33bcc568c0d2c44c825c8687"
+
+[geosite]
+version = "202612012205"
+publisher = "Loyalsoldier/v2ray-rules-dat"
+url = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/202612012205/geosite.dat"
+sha256 = "080c7d6bc0244218f978c0cf9f09f170f583ef4929c1b5a35b771b18255e20be"

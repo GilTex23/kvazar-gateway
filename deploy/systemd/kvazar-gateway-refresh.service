@@ -1,0 +1,26 @@
+[Unit]
+Description=Kvazar Gateway native refresh controller
+After=kvazar-gateway-agent.service
+Requires=kvazar-gateway-agent.service
+ConditionPathExists=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/kvazar-gateway
+
+[Service]
+Type=oneshot
+# Use the default system identity so the controller can drop all worker groups.
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent tick
+UMask=0077
+TimeoutStartSec=180s
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/kvazar-gateway/agent /var/lib/kvazar-gateway/xray /run /opt/kvazar-gateway-runtime/xray
+ReadOnlyPaths=/opt/kvazar-gateway-runtime/xray/releases
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

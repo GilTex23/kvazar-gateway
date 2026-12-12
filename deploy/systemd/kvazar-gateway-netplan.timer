@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch the Kvazar host IPv4 rollback deadline
+
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=10s
+OnCalendar=*-*-* *:*:00/10
+AccuracySec=1s
+Unit=kvazar-gateway-netplan.service
+
+[Install]
+WantedBy=timers.target

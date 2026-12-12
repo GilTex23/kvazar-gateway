@@ -1,0 +1,8 @@
+{
+  "bridge": "none",
+  "ip-forward": false,
+  "ip-masq": false,
+  "iptables": false,
+  "ip6tables": false,
+  "userland-proxy": false
+}

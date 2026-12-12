@@ -1,0 +1,57 @@
+map $scheme $kvazar_hsts {
+    https "max-age=31536000";
+    default "";
+}
+
+server {
+    ${KVAZAR_WEB_LISTEN_HTTP}
+    ${KVAZAR_WEB_LISTEN_HTTPS}
+    server_name _;
+    ${KVAZAR_WEB_TLS_DIRECTIVES}
+    add_header Strict-Transport-Security $kvazar_hsts always;
+    access_log off;
+    error_log /dev/stderr crit;
+    client_max_body_size 0;
+
+    set $kvazar_host_allowed 0;
+    set $kvazar_authority "${KVAZAR_WEB_AUTHORITY}";
+    set $kvazar_alt_authority "${KVAZAR_WEB_IP_AUTHORITY}";
+    if ($scheme = http) {
+        set $kvazar_authority "${KVAZAR_WEB_HTTP_AUTHORITY}";
+        set $kvazar_alt_authority "${KVAZAR_WEB_HTTP_AUTHORITY}";
+    }
+    if ($http_host = "") { return 421; }
+    if ($http_host = $kvazar_authority) { set $kvazar_host_allowed 1; }
+    if ($http_host = $kvazar_alt_authority) { set $kvazar_host_allowed 1; }
+    if ($kvazar_host_allowed = 0) { return 421; }
+
+    location = /_kvazar_public_ca {
+        internal;
+        if ($scheme != https) { return 404; }
+        allow ${KVAZAR_WEB_LAN_CIDR};
+        deny all;
+        disable_symlinks on;
+        alias /etc/kvazar-web/public/panel-ca.crt;
+        types { }
+        default_type application/x-x509-ca-cert;
+        add_header Content-Disposition 'attachment; filename="kvazar-ca.crt"';
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Strict-Transport-Security $kvazar_hsts always;
+    }
+
+    location / {
+        allow ${KVAZAR_WEB_LAN_CIDR};
+        deny all;
+        proxy_bind ${KVAZAR_WEB_PROXY_IP};
+        proxy_pass http://${KVAZAR_WEB_BACKEND_IP}:8000;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Kvazar-Client $remote_addr;
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header Forwarded "";
+        proxy_read_timeout 15s;
+    }
+}

@@ -1,0 +1,11 @@
+[Unit]
+Description=Kvazar host IPv4 preparation and recovery
+RequiresMountsFor=/opt/kvazar-gateway-runtime /var/lib/kvazar-gateway /etc/netplan
+ConditionPathExists=/var/lib/kvazar-gateway/xray/netplan-preparation.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _netplan-prepare
+TimeoutStartSec=240s
+UMask=0077
+

@@ -1,0 +1,12 @@
+[Unit]
+Description=Kvazar Gateway subscription refresh and TEST recovery timer
+ConditionPathExists=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/kvazar-gateway
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=kvazar-gateway-refresh.service
+
+[Install]
+WantedBy=timers.target

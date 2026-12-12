@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kvazar Gateway · Stage 7 design boards</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, 'Segoe UI', sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0a1020; color: #f4f5f7; }
+  a { color: #4fc3ff; text-underline-offset: .22em; }
+  a:focus-visible { outline: 2px solid #4fc3ff; outline-offset: 4px; }
+  h1, h2, h3, p, ul, dl, dd, figure { margin: 0; }
+  h1 { font-size: clamp(2.15rem, 5vw, 3.75rem); line-height: 1.05; letter-spacing: -.05em; }
+  h2 { font-size: clamp(1.4rem, 3vw, 2rem); line-height: 1.15; letter-spacing: -.035em; }
+  h3 { font-size: 1rem; line-height: 1.3; }
+  p, dd { overflow-wrap: anywhere; }
+  .wrap { max-width: 1330px; margin: auto; padding: 48px clamp(16px, 4vw, 64px) 72px; }
+  .intro { background: radial-gradient(ellipse at 87% 20%, #5b4bff38, transparent 56%), #10162b; border: 1px solid #2a3454; border-radius: 22px; padding: clamp(20px, 4vw, 46px); }
+  .intro p { color: #bac3df; max-width: 65ch; margin-top: 12px; line-height: 1.55; }
+  .intro .brand { margin-bottom: 15px; color: #5ff0d0; }
+  .index { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 22px; }
+  .index a { display: inline-flex; min-height: 44px; align-items: center; }
+  .board { margin-top: 42px; scroll-margin-top: 1rem; }
+  .board > h2 { margin-bottom: 12px; }
+  figcaption, .annotation { color: #bac3df; font-size: .88rem; line-height: 1.55; margin: 10px 0 0; }
+  figcaption strong, .annotation strong { color: #f4f5f7; }
+  .ui {
+    --canvas: #0a1020; --surface: #151b33; --surface-2: #1b2543; --line: #354262;
+    --ink: #f4f5f7; --muted: #a7b2d3; --brand: #b0a7ff; --accent: #4fc3ff; --focus: #4fc3ff;
+    --good: #5ff0d0; --good-bg: #13373b; --warn: #ffd287; --warn-bg: #42311e;
+    --danger: #ffb4ba; --danger-bg: #4b2334; --primary: #5b4bff; --on-primary: #fff;
+    background: var(--canvas); color: var(--ink); border: 1px solid var(--line); border-radius: 17px;
+    min-width: 0; overflow-wrap: anywhere;
+  }
+  .light {
+    color-scheme: light;
+    --canvas: #f3f5fb; --surface: #fff; --surface-2: #eceffa; --line: #c3cce4;
+    --ink: #151b33; --muted: #465473; --brand: #4032b4; --accent: #0b5a8e; --focus: #0b5a8e;
+    --good: #14532d; --good-bg: #e1f4eb; --warn: #754100; --warn-bg: #fff1d7;
+    --danger: #9f202c; --danger-bg: #fce6e9; --primary: #4032b4;
+  }
+  @media (prefers-color-scheme: light) {
+    .system {
+      color-scheme: light;
+      --canvas: #f3f5fb; --surface: #fff; --surface-2: #eceffa; --line: #c3cce4;
+      --ink: #151b33; --muted: #465473; --brand: #4032b4; --accent: #0b5a8e; --focus: #0b5a8e;
+      --good: #14532d; --good-bg: #e1f4eb; --warn: #754100; --warn-bg: #fff1d7;
+      --danger: #9f202c; --danger-bg: #fce6e9; --primary: #4032b4;
+    }
+  }
+  .app { display: grid; grid-template-columns: minmax(155px, 1fr) minmax(0, 4.65fr); }
+  .rail { background: var(--surface); padding: 22px 13px; border-right: 1px solid var(--line); border-radius: 16px 0 0 16px; }
+  .brand { font-weight: 750; letter-spacing: .035em; }
+  .rail .brand { padding: 6px 9px 18px; }
+  .rail ul { list-style: none; padding: 0; display: grid; gap: 3px; }
+  .rail li, .mobile-nav span { font-size: .84rem; padding: 9px; color: var(--muted); }
+  .rail li.group { margin-top: 10px; font-size: .7rem; font-weight: 700; }
+  .rail .current, .mobile-nav .current { background: var(--surface-2); color: var(--ink); font-weight: 700; border-radius: 7px; }
+  .mobile-nav { display: none; }
+  .app-content, .pane { padding: clamp(16px, 2.45vw, 28px); min-width: 0; }
+  .top, .row, .actions, .tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .top, .row { justify-content: space-between; }
+  .top { margin-bottom: 19px; }
+  .context { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .muted, .ui dt { color: var(--muted); font-size: .82rem; line-height: 1.4; }
+  .ui dt { margin-bottom: 3px; }
+  .ui dd { font-weight: 640; line-height: 1.35; }
+  .grid, .pair, .trio { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trio { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .card, .notice, .field { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 15px; }
+  .card h3 { margin-bottom: 12px; }
+  .stack { display: grid; gap: 12px; }
+  .card.stack, .card .stack { align-content: start; }
+  .stack-small { display: grid; gap: 6px; }
+  .small { font-size: .84rem; line-height: 1.45; }
+  .status { display: inline-block; border-radius: 6px; padding: 4px 7px; background: var(--surface-2); color: var(--ink); font-size: .75rem; line-height: 1.35; font-weight: 730; }
+  .good { color: var(--good); background: var(--good-bg); }
+  .warn { color: var(--warn); background: var(--warn-bg); }
+  .danger { color: var(--danger); background: var(--danger-bg); }
+  .verified { border-left: 3px solid var(--good); }
+  .action { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 13px; border-radius: 8px; border: 1px solid var(--line); font-size: .83rem; font-weight: 700; line-height: 1.25; }
+  .primary { background: var(--primary); color: var(--on-primary); border-color: var(--brand); }
+  .outline-danger { color: var(--danger); border-color: var(--danger); }
+  .unavailable { color: var(--muted); border-style: dashed; }
+  .focus-sample { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .linklike { color: var(--accent); font-weight: 650; }
+  .field { padding: 10px 13px; min-height: 48px; }
+  .field strong { display: block; font-size: .88rem; margin-top: 2px; }
+  .steps { padding-left: 22px; display: grid; gap: 9px; }
+  .steps li::marker { color: var(--brand); font-weight: 750; }
+  .tab { font-size: .83rem; color: var(--muted); padding: 10px 7px; }
+  .tab.active { color: var(--ink); border-bottom: 2px solid var(--brand); font-weight: 700; }
+  .list { display: grid; gap: 7px; }
+  .list .row { min-height: 44px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .phone { max-width: 440px; width: 100%; margin-inline: auto; }
+  .phone .pane { padding: 16px; }
+  .phone .mobile-nav { display: flex; justify-content: space-between; gap: 2px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 5px 8px; }
+  .phone .mobile-nav span { padding: 9px 5px; }
+  .phone h2 { font-size: 1.45rem; }
+  .metric strong { display: block; font-size: 1.2rem; margin: 4px 0; }
+  .footer { margin-top: 34px; padding-top: 15px; border-top: 1px solid #354262; }
+  @media (min-width: 768px) and (max-width: 1023px) {
+    .app .trio { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .app .trio > :last-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 767px) {
+    .wrap { padding-top: 22px; }
+    .app, .pair, .trio { grid-template-columns: minmax(0, 1fr); }
+    .rail { display: none; }
+    .app .mobile-nav { display: flex; justify-content: space-around; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 4px; }
+  }
+  @media (max-width: 430px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header class="intro">
+    <div class="brand">KVAZAR GATEWAY</div>
+    <h1>Operator panel</h1>
+    <p>Stage 7 design boards. Static screens with synthetic data. Controls inside the boards illustrate labels and states.</p>
+    <nav class="index" aria-label="Design boards">
+      <a href="#overview">Overview</a><a href="#access">Setup and recovery</a><a href="#connection">Connection</a><a href="#routing">Routing</a><a href="#mode">Stop and DIRECT</a><a href="#admin">Administration</a>
+    </nav>
+  </header>
+
+  <section class="board" id="overview">
+    <h2>Overview · verified GATEWAY</h2>
+    <figure>
+      <div class="ui app">
+        <aside class="rail" aria-label="Desktop navigation sample">
+          <div class="brand">Kvazar Gateway</div>
+          <ul><li class="group">Operate</li><li class="current">Overview</li><li>Connection</li><li>Subscriptions</li><li>Servers &amp; profiles</li><li class="group">Network policy</li><li>Routing</li><li>Devices</li><li>Network</li><li class="group">Administration</li><li>Diagnostics</li><li>Monitoring</li><li>Updates</li><li>Settings</li></ul>
+        </aside>
+        <div class="app-content stack">
+          <div class="top"><div><div class="context">Gateway / Overview</div><h2>Overview</h2></div><div class="context">Operations · EN · Dark · Account</div></div>
+          <div class="trio">
+            <section class="card stack"><h3>Host mode</h3><dl class="stack"><div><dt>Requested</dt><dd>GATEWAY</dd></div><div><dt>Verified</dt><dd><span class="status good">GATEWAY · verified</span></dd></div></dl></section>
+            <section class="card stack"><h3>Selected connection</h3><dl class="stack"><div><dt>Provider Profile</dt><dd>Example feed / Primary</dd></div><div><dt>Verified active generation</dt><dd class="mono">gen-example-17</dd></div><div><dt>Observed servers</dt><dd class="muted">No observation</dd></div></dl></section>
+            <section class="card verified stack"><h3>Runtime and protection</h3><dl class="stack"><div><dt>Run requested</dt><dd>Yes</dd></div><div><dt>Runtime</dt><dd>Ready</dd></div><div><dt>Protection</dt><dd><span class="status good">Interception verified</span></dd></div></dl><p class="context">Observed at 14:32:08 UTC+10</p></section>
+          </div>
+          <div class="actions"><span class="action outline-danger">Stop proxy</span><span class="action">Restart proxy</span><span class="action unavailable">Start · already running</span></div>
+          <div class="notice warn row small"><span><strong>Feed refresh delayed.</strong> Cached access is eligible until 18:20 UTC+10.</span><span class="linklike">Open subscription</span></div>
+          <div class="trio">
+            <div class="card metric"><div class="muted">Download / upload · Xray</div><strong>4.2 / 0.6 Mb/s</strong><div class="muted">1.4 GiB received · 220 MiB sent</div></div>
+            <div class="card metric"><div class="muted">Enrolled IPv4 clients</div><strong>1</strong><div class="muted">Current native enrollment scope</div></div>
+            <div class="card metric"><div class="muted">Agent / refresh</div><strong>Ready / degraded</strong><div class="linklike small">Open diagnostics</div></div>
+          </div>
+        </div>
+        <div class="mobile-nav" aria-label="Phone navigation sample"><span class="current">Overview</span><span>Connection</span><span>Routing</span><span>More</span></div>
+      </div>
+      <figcaption><strong>Evidence hierarchy.</strong> Host intent, selection and runtime remain visible during jobs. Traffic is shown here as an example of a measured capability. Initial unobserved metrics receive their own label and empty reading.</figcaption>
+    </figure>
+  </section>
+
+  <section class="board" id="access">
+    <h2>Secure setup, sign-in and recovery</h2>
+    <div class="trio">
+      <figure><div class="ui light"><div class="pane stack"><div class="row"><span class="brand">Kvazar Gateway</span><span class="context">EN · Light</span></div><span class="status good">Trusted LAN HTTPS</span><h2>Create administrator</h2><p class="small">Get a one-time setup token from the local console. The token expires after 15 minutes.</p><div class="field"><span class="muted">Setup token</span><strong>Paste token</strong></div><div class="field"><span class="muted">Username</span><strong>Choose a username</strong></div><div class="field"><span class="muted">Password and confirmation</span><strong>Enter your new password twice</strong></div><div class="actions"><span class="action primary">Create administrator</span></div></div></div><figcaption><strong>Setup.</strong> Successful bootstrap leads to a separate sign-in.</figcaption></figure>
+      <figure><div class="ui"><div class="pane stack"><div class="row"><span class="brand">Kvazar Gateway</span><span class="context">EN · Dark</span></div><h2>Sign in</h2><div class="field"><span class="muted">Username</span><strong>Enter username</strong></div><div class="field"><span class="muted">Password</span><strong>Enter password</strong></div><div class="actions"><span class="action primary">Sign in</span></div><p class="linklike small">Recover administrator access</p><p class="small muted">After sign-in, the first connection checklist starts with native readiness, then subscription, selection and verified TEST readiness.</p></div></div><figcaption><strong>Sign-in.</strong> A resumed session opens the current task or Overview.</figcaption></figure>
+      <figure><div class="ui system" lang="ru"><div class="pane stack"><div class="row"><span class="brand">Kvazar Gateway</span><span class="context">RU · Системная</span></div><h2>Восстановить доступ</h2><p class="small">Получите одноразовый токен восстановления в локальной консоли. Вход приостановлен до завершения или отмены восстановления.</p><div class="field"><span class="muted">Токен восстановления</span><strong>Вставьте токен</strong></div><div class="field"><span class="muted">Новый пароль и подтверждение</span><strong>Введите новый пароль дважды</strong></div><div class="actions"><span class="action primary">Сохранить новый пароль</span></div></div></div><figcaption><strong>Recovery.</strong> System theme follows the OS. Lost HTTPS access is handled through the local recovery path.</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="board" id="connection">
+    <h2>First connection, subscriptions and device enrollment</h2>
+    <div class="trio">
+      <figure><div class="ui"><div class="pane stack"><h3>Set up the first connection</h3><ol class="steps small"><li>Native services ready</li><li>Subscription refreshed</li><li>Provider Profile · Primary selected</li><li><strong>Start in TEST and verify</strong></li></ol><div class="notice small"><span class="status warn">Starting</span><p>Waiting for verified local proxy listeners.</p></div><div class="actions"><span class="action outline-danger">Stop proxy</span></div></div></div><figcaption><strong>Completion.</strong> Wait for fresh TEST evidence. Enrollment can begin later from Network.</figcaption></figure>
+      <figure><div class="ui"><div class="pane stack"><div class="row"><h3>Subscriptions</h3><span class="action primary">Add</span></div><div class="card stack-small"><div class="row"><strong>Example feed</strong><span class="status warn">Temporary failure</span></div><p class="small">Eligible until 18:20 UTC+10</p><p class="muted">Last refresh 14:30 · next 15:30</p><p class="muted">Provider quota · No observation</p></div><div class="actions"><span class="action">Refresh</span><span class="action">Edit settings</span></div><span class="linklike small">View servers &amp; profiles</span></div></div><figcaption><strong>Catalog.</strong> Eligibility is separate from refresh success. Selecting a profile opens a Connection draft.</figcaption></figure>
+      <figure><div class="ui"><div class="pane stack"><h3>Enroll an IPv4 device</h3><div class="notice small"><span class="status good">Runtime verified stopped</span><p>One wired client uses the closed guard after enrollment.</p></div><div class="field"><span class="muted">Interface</span><strong>Example Ethernet interface</strong></div><div class="field"><span class="muted">Client IPv4 and MAC</span><strong class="mono">192.0.2.24 · 02:00:00:00:00:24</strong></div><div class="actions"><span class="action primary">Review GATEWAY plan</span></div></div></div><figcaption><strong>Enrollment.</strong> Apply a reviewed plan, then Start separately. Discovery and verified enforcement stay distinct in Devices.</figcaption></figure>
+    </div>
+    <figure class="board"><div class="ui"><div class="pane stack">
+      <div class="top"><div><div class="context">Operate / Connection</div><h2>Connection</h2></div><span class="status warn">Stop queued</span></div>
+      <div class="pair"><div class="card stack"><h3>Selected connection</h3><div class="tabs"><span class="tab">Provider Profile</span><span class="tab">Manual</span><span class="tab active">Gateway Auto</span><span class="tab">Disabled</span></div><div class="field"><span class="muted">Source and pool</span><strong>Example feed / Primary · All eligible</strong></div><div class="field"><span class="muted">Strategy and fallback</span><strong>leastPing · Block</strong></div><p class="muted">Additional strategies and custom probes require native support.</p></div><div class="card stack"><h3>Runtime operation</h3><dl class="stack"><div><dt>Requested / verified host mode</dt><dd>GATEWAY / GATEWAY</dd></div><div><dt>Last runtime evidence</dt><dd>Ready · observed at 14:32:08 UTC+10</dd></div><div><dt>Stop</dt><dd><span class="status warn">Queued · waiting for a safe boundary</span></dd></div></dl><div class="actions"><span class="action">View receipt</span><span class="action unavailable">Save · needs verified stopped runtime</span></div></div></div>
+    </div></div><figcaption><strong>Pending operation.</strong> Show the committed choice and last reported runtime alongside the Stop receipt. Controls that may reopen the proxy wait for Stop to finish.</figcaption></figure>
+  </section>
+
+  <section class="board" id="routing">
+    <h2>Local routing · edit and verify</h2>
+    <figure><div class="ui light"><div class="pane stack">
+      <div class="top"><div><div class="context">Network policy / Routing</div><h2>Routing</h2></div><div class="actions"><span class="action">Import</span><span class="action">Export</span><span class="action primary">Add rule</span></div></div>
+      <div class="tabs"><span class="tab active">Local rules</span><span class="tab">Provider source</span><span class="tab">Effective</span></div>
+      <div class="pair"><div class="list">
+        <div class="row"><div><strong>Work</strong><div class="context mono">1 · exact-domain · work.example.invalid</div></div><span class="status">PROXY</span></div>
+        <div class="row"><div><strong>Lab subnet</strong><div class="context mono">2 · cidr · 192.0.2.0/28</div></div><span class="status">DIRECT</span></div>
+        <div class="row"><div><strong>Continue upstream evaluation</strong><div class="context mono">3 · domain · example.invalid</div></div><span class="status">DEFAULT</span></div>
+        <div class="actions"><span class="action">Move up</span><span class="action">Move down</span></div>
+      </div><div class="card stack-small"><h3>Review draft change</h3><p class="small">Move Lab subnet above Work. Native validation checks the submitted order and active candidate before committing.</p><div class="notice danger small"><strong>Previous apply failed.</strong> The previous approved rules remain active.</div><div class="actions"><span class="action">Validate</span><span class="action primary">Apply change</span></div></div></div>
+    </div></div><figcaption><strong>Priority and evidence.</strong> Local order follows system protections. The Effective tab uses a verified generation. The previous failure remains visible while preparing a new change.</figcaption></figure>
+  </section>
+
+  <section class="board" id="mode">
+    <h2>Phone · two separate decisions</h2>
+    <div class="pair">
+      <figure><div class="ui light phone" lang="ru"><div class="pane stack">
+        <div class="row"><span class="brand">Kvazar Gateway</span><span class="context">RU · Светлая</span></div><h2>Подключение</h2>
+        <div class="card stack-small"><p class="muted">Запрошенный / подтверждённый режим</p><strong>GATEWAY / GATEWAY</strong><p class="muted">Выбранное подключение</p><strong>Профиль провайдера · Основной</strong><span class="status good">Перехват подтверждён</span></div>
+        <div class="notice stack"><h3>Остановить прокси?</h3><p class="small">Защита шлюза сохранится. Перехваченный трафик, которому нужен прокси, может потерять доступ к сети.</p><div class="actions"><span class="action focus-sample">Отмена</span><span class="action outline-danger">Остановить прокси</span></div></div>
+      </div><div class="mobile-nav" aria-label="Пример нижней навигации"><span>Обзор</span><span class="current">Подключение</span><span>Маршруты</span><span>Ещё</span></div></div>
+      <figcaption><strong>Stop.</strong> The consequence is shown before submitting. Track the priority receipt and guard evidence afterwards.</figcaption></figure>
+      <figure><div class="ui light phone" lang="ru"><div class="pane stack">
+        <div class="row"><span class="brand">Kvazar Gateway</span><span class="context">Сеть · План режима</span></div><h2>Перейти в DIRECT</h2>
+        <div class="card stack-small"><p class="muted">Подтверждённый → запрошенный в плане</p><strong>GATEWAY → DIRECT</strong><p class="muted">Клиент <span class="mono">192.0.2.24</span> · план истекает в 14:36 UTC+10</p></div>
+        <div class="notice warn small"><strong>Прокси остановится.</strong> Kvazar удалит свои правила перехвата и маршрутизации и проверит, что они сняты. Восстановите на клиенте обычный маршрут через вышестоящий роутер. Пока клиент направляет трафик через Kvazar, связь может пропасть.</div>
+        <div class="field small">□ Я понимаю, что маршрут на клиенте нужно восстановить.</div><div class="actions"><span class="action focus-sample">Отмена</span><span class="action unavailable">Перейти в DIRECT</span></div>
+      </div><div class="mobile-nav" aria-label="Пример нижней навигации"><span>Обзор</span><span>Подключение</span><span>Маршруты</span><span class="current">Ещё</span></div></div>
+      <figcaption><strong>DIRECT.</strong> A short-lived plan and acknowledgement precede apply. Verified completion presents the upstream-route task.</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="board" id="admin">
+    <h2>Administration · evidence, releases and settings</h2>
+    <div class="trio">
+      <figure><div class="ui"><div class="pane stack"><div class="row"><h3>Diagnostics</h3><span class="status warn">Agent unavailable</span></div><div class="notice warn small"><strong>Stale · 14:32:08 UTC+10</strong><p>Last protection observation: guard verified.</p></div><div class="card stack-small"><strong>Restart failed</strong><p class="small">Previous approved generation restored.</p><p class="muted">Recovery was verified before the agent became unavailable.</p></div><div class="actions"><span class="action">Retry status</span><span class="action unavailable">Export · capability required</span></div></div></div><figcaption><strong>Monitoring and events.</strong> Show scoped observations, labeled gaps and redacted filters where available.</figcaption></figure>
+      <figure><div class="ui"><div class="pane stack"><h3>Review artifact rollback</h3><div class="list small"><div class="row"><strong>Xray</strong><span>26.11.9 → 26.11.8</span></div><div class="row"><strong>GeoIP</strong><span>202612012205 → 202611302205</span></div><div class="row"><strong>GeoSite</strong><span>202612012205 → 202612012205</span></div></div><p class="small">The proxy may briefly stop while the verified predecessor bundle is applied.</p><div class="actions"><span class="action">Cancel</span><span class="action primary">Roll back bundle</span></div></div></div><figcaption><strong>Updates.</strong> Illustrative enabled P1 case. Review every component and confirm the actual bundle after the job.</figcaption></figure>
+      <figure><div class="ui system"><div class="pane stack"><h3>Settings</h3><div class="field"><span class="muted">Language</span><strong>English / Русский</strong></div><div class="field"><span class="muted">Theme</span><strong>System · Light · Dark</strong></div><div class="card stack-small"><strong>Panel address</strong><p class="small mono">https://panel.example.invalid:8443</p><p class="muted">Managed through local provisioning.</p></div><div class="actions"><span class="action">Change password</span></div></div></div><figcaption><strong>Settings.</strong> Host environment, preferences export and security have separate panels. The origin-write flow is capability gated.</figcaption></figure>
+    </div>
+    <figure class="board"><div class="ui system"><div class="pane stack">
+      <div class="top"><div><div class="context">Administration / Monitoring &amp; diagnostics</div><h2>Live health and events</h2></div><span class="context">Observed at 14:32:08 UTC+10</span></div>
+      <div class="trio"><div class="card metric"><div class="muted">CPU</div><strong>18%</strong><div class="muted">Live sample</div></div><div class="card metric"><div class="muted">Memory</div><strong>608 MiB / 2 GiB</strong><div class="muted">Live sample</div></div><div class="card metric"><div class="muted">Temperature</div><strong class="small">Unobserved</strong><div class="muted">No sensor reading</div></div></div>
+      <div class="card stack"><h3>Events</h3><div class="actions"><span class="action">Last hour</span><span class="action">Source: Agent</span><span class="action">Severity: All</span><span class="action">Export filtered events</span></div><div class="list small"><div class="row"><span>14:31:42 · AGENT · ERROR</span><strong>Restart failed</strong></div><div class="row"><span>14:31:40 · AGENT · INFO</span><strong>Previous approved generation restored</strong></div></div></div>
+    </div></div><figcaption><strong>P1 telemetry.</strong> Monitoring and Diagnostics have separate navigation destinations. This paired board shows their handoff from live evidence to a filtered event view.</figcaption></figure>
+  </section>
+
+  <footer class="footer"><p class="annotation"><a href="stage7-design.md">Navigation and interaction design</a> · <a href="stage7-handoff.md">Management API handoff</a></p></footer>
+</main>
+</body>
+</html>

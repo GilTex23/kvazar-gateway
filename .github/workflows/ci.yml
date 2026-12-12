@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Python 3.13 (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+      - name: Install pinned development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Ruff lint
+        run: python -m ruff check .
+      - name: Ruff format check
+        run: python -m ruff format --check .
+      - name: Mypy
+        run: python -m mypy
+      - name: Pytest
+        run: python -m pytest
+      - name: ShellCheck tracked Bash scripts
+        shell: bash
+        run: |
+          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+          version=v0.11.0
+          case "$RUNNER_ARCH" in
+            X64)
+              arch=x86_64
+              digest=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+              ;;
+            ARM64)
+              arch=aarch64
+              digest=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+              ;;
+            *) exit 1 ;;
+          esac
+          tmp=$(mktemp -d)
+          asset=shellcheck-$version.linux.$arch.tar.xz
+          url=https://github.com/koalaman/shellcheck/releases/download/$version/$asset
+          curl --disable --proto '=https' --proto-redir '=https' --fail --silent --show-error --location "$url" --output "$tmp/$asset"
+          printf '%s  %s\n' "$digest" "$tmp/$asset" | sha256sum --check
+          tar -xJf "$tmp/$asset" -C "$tmp" "shellcheck-$version/shellcheck"
+          "$tmp/shellcheck-$version/shellcheck" -x -- "${scripts[@]}"

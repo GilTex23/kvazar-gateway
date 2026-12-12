@@ -1,0 +1,49 @@
+# Written by `codegraph init`. Edit freely -- nothing regenerates this.
+[project]
+root = "."
+db_path = ".codegraph/graph.db"
+
+[index]
+include = [
+    "agent/",
+    "backend/",
+    "deploy/",
+    "frontend/",
+    "frontend/src/",
+    "install.sh",
+    "scripts/",
+    "tests/",
+    "uninstall.sh",
+    "update.sh",
+]
+languages = ["python", "typescript", "deployment"]
+exclude = [
+    "**/node_modules/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/__pycache__/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/*.min.js",
+    "**/*.d.ts",
+    "**/migrations/**",
+    "**/alembic/versions/**",
+    "**/.git/**",
+    "**/.codegraph/**",
+    "**/logs/**",
+    "**/vendor/**",
+    "**/.tooling/**",
+]
+max_file_size_kb = 512
+
+[server]
+max_results = 50
+snippet_max_lines = 40
+record_usage = true
+
+# Reconstructs the links the language cannot express -- HTTP routes for
+# fastapi, hooks and template parts for wordpress.
+[bridge]
+enabled = true
+backend_framework = "fastapi"
+frontend_api_dir = "frontend/src/api.ts"

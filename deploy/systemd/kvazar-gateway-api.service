@@ -1,0 +1,22 @@
+[Unit]
+Description=Kvazar Gateway native Management API
+After=kvazar-gateway-guard.service
+RequiresMountsFor=/opt/kvazar-gateway-runtime /var/lib/kvazar-gateway
+
+[Service]
+Type=simple
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _api
+UMask=0077
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/kvazar-gateway/agent /var/lib/kvazar-gateway/xray /run /proc/sys/net/ipv4/conf
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET

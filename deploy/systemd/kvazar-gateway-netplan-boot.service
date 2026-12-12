@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore unconfirmed Kvazar IPv4 configuration before networking
+DefaultDependencies=no
+After=local-fs.target kvazar-gateway-guard.service
+Before=network-pre.target systemd-networkd.service shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/opt/kvazar-gateway-runtime /var/lib/kvazar-gateway /etc/netplan
+ConditionPathExists=/var/lib/kvazar-gateway/xray/netplan-preparation.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _netplan-prepare boot
+TimeoutStartSec=45s
+UMask=0077
+
+[Install]
+WantedBy=systemd-networkd.service

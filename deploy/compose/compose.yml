@@ -1,0 +1,66 @@
+services:
+  backend:
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+      network: host
+    user: "${KVAZAR_API_UID:?set the host socket peer UID}:${KVAZAR_API_GID:?set the host socket group GID}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      KVAZAR_WEB_ORIGIN: "${KVAZAR_WEB_ORIGIN:-}"
+      KVAZAR_WEB_IP_ORIGIN: "${KVAZAR_WEB_IP_ORIGIN:-}"
+      KVAZAR_WEB_HTTP_PORT: "${KVAZAR_WEB_HTTP_PORT:-}"
+      KVAZAR_WEB_BIND_ADDRESS: "${KVAZAR_WEB_BIND_ADDRESS:?set the intended LAN IPv4 address}"
+      KVAZAR_WEB_PROXY_IP: "${KVAZAR_WEB_PROXY_IP:?set the private nginx IP}"
+      KVAZAR_WEB_LAN_CIDR: "${KVAZAR_WEB_LAN_CIDR:?set the management source CIDR}"
+    volumes:
+      - type: bind
+        source: /run/kvazar-gateway/api
+        target: /run/kvazar-gateway/api
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/lib/kvazar-web
+        target: /var/lib/kvazar-web
+        bind:
+          create_host_path: false
+    networks:
+      api:
+        ipv4_address: "${KVAZAR_WEB_BACKEND_IP:?set the private backend IP}"
+  nginx:
+    image: nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883
+    depends_on: [backend]
+    entrypoint: ["/bin/sh", "/etc/nginx/kvazar-listeners.sh", "/docker-entrypoint.sh", "nginx", "-g", "daemon off;"]
+    network_mode: host
+    cap_drop: [NET_RAW]
+    security_opt: [no-new-privileges:true]
+    environment:
+      NGINX_ENVSUBST_FILTER: "^KVAZAR_WEB_(AUTHORITY|IP_AUTHORITY|HTTP_AUTHORITY|LISTEN_HTTP|LISTEN_HTTPS|TLS_DIRECTIVES|LAN_CIDR|BACKEND_IP|PROXY_IP)$"
+      KVAZAR_WEB_AUTHORITY: "${KVAZAR_WEB_AUTHORITY:-}"
+      KVAZAR_WEB_IP_AUTHORITY: "${KVAZAR_WEB_IP_AUTHORITY:-${KVAZAR_WEB_AUTHORITY:-}}"
+      KVAZAR_WEB_BIND_ADDRESS: "${KVAZAR_WEB_BIND_ADDRESS:?set the intended LAN IPv4 address}"
+      KVAZAR_WEB_HTTPS_PORT: "${KVAZAR_WEB_HTTPS_PORT:-}"
+      KVAZAR_WEB_HTTP_PORT: "${KVAZAR_WEB_HTTP_PORT:-}"
+      KVAZAR_WEB_LAN_CIDR: "${KVAZAR_WEB_LAN_CIDR:?set the management source CIDR}"
+      KVAZAR_WEB_BACKEND_IP: "${KVAZAR_WEB_BACKEND_IP:?set the private backend IP}"
+      KVAZAR_WEB_PROXY_IP: "${KVAZAR_WEB_PROXY_IP:?set the bridge gateway used by nginx}"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx-listeners.sh:/etc/nginx/kvazar-listeners.sh:ro
+      - /etc/kvazar-web/tls:/etc/kvazar-web/tls:ro
+      - type: bind
+        source: /etc/kvazar-web/public
+        target: /etc/kvazar-web/public
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  api:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${KVAZAR_WEB_API_SUBNET:?set a nonoverlapping private subnet}"
+          gateway: "${KVAZAR_WEB_PROXY_IP:?set the bridge gateway used by nginx}"

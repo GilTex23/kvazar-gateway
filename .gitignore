@@ -1,0 +1,53 @@
+# Local editors and operating systems
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+
+# Local Python tooling
+/.venv/
+/.tooling/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+/htmlcov/
+*.egg-info/
+
+# Builds and test artifacts
+node_modules/
+dist/
+build/
+test-results/
+playwright-report/
+*.tsbuildinfo
+
+# Local credentials, databases, and deployment state
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+*.sqlite*
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+/secrets/
+/state/
+/runtime/
+/backups/
+/deploy/compose/compose.override.yml
+/deploy/compose/compose.override.yaml
+
+# codegraph index
+.codegraph/
+.codex/
+.mcp.json
+.claude/

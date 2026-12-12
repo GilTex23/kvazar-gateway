@@ -1,0 +1,18 @@
+[Unit]
+Description=Kvazar Gateway Management web stack
+Requires=docker.service kvazar-gateway-api.socket
+Wants=network-online.target
+After=docker.service kvazar-gateway-api.socket network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=180s
+TimeoutStopSec=45s
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
+UMask=0077
+ExecStart=/usr/bin/python3 -I -B /etc/kvazar-web/deployment/selection/current/web_runtime.py start
+ExecStop=/usr/bin/python3 -I -B /etc/kvazar-web/deployment/selection/current/web_runtime.py stop
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+[Unit]
+Description=Kvazar scoped IPv4 forwarding for LAN DIRECT devices
+Wants=network-online.target
+After=network-online.target kvazar-gateway-guard.service
+RequiresMountsFor=/opt/kvazar-gateway-runtime /var/lib/kvazar-gateway
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _lan-forwarding enable
+ExecStop=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _lan-forwarding disable
+TimeoutSec=50s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadOnlyPaths=/proc/sys
+ReadWritePaths=/proc/sys/net/ipv4/conf /run /var/lib/kvazar-gateway/xray
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

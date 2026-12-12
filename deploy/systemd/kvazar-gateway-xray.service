@@ -1,0 +1,31 @@
+[Unit]
+Description=Kvazar Gateway Xray
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/lib/kvazar-gateway/xray/active.json
+
+[Service]
+Type=exec
+User=kvazar-xray
+Group=kvazar-xray
+Environment=XRAY_LOCATION_ASSET=/opt/kvazar-gateway-runtime/xray/selection/current
+ExecStartPre=/opt/kvazar-gateway-runtime/xray/selection/current/xray run -test -config /var/lib/kvazar-gateway/xray/active.json
+ExecStart=/opt/kvazar-gateway-runtime/xray/selection/current/xray run -config /var/lib/kvazar-gateway/xray/active.json
+RuntimeDirectory=kvazar-gateway-xray
+RuntimeDirectoryMode=0750
+UMask=0077
+Restart=no
+StandardOutput=null
+StandardError=null
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=100
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

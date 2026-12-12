@@ -1,0 +1,28 @@
+[Unit]
+Description=Restore the Kvazar GATEWAY protection guard before networking
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target nftables.service
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+RequiresMountsFor=/opt/kvazar-gateway-runtime /var/lib/kvazar-gateway
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _boot-guard
+UMask=0077
+TimeoutStartSec=40s
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/run /var/lib/kvazar-gateway/xray
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=network-pre.target
