@@ -48,7 +48,8 @@ capabilities. See [the roadmap](../roadmap.md).
 
 The operator adopts a verified installed pair and delegates routine source
 selection to the configured protected origin. Automatic selection follows
-protected `main`, or stable tags published on its history. A selected
+protected `main` by default, stable tags published on its history, or `dev`
+after explicit administrator opt-in on a development host. A selected
 version is an exact Git commit, and the updater does not modify the source
 checkout. Transport authentication and origin protection are the trust
 boundary for this path. Signed release acceptance remains a later gate.
@@ -57,6 +58,13 @@ path. The updater uses that config in its isolated Git environment with
 batch authentication and strict host-key checking. The deploy key remains
 in its existing location. The temporary candidate repository negotiates
 the trusted origin's object format before downloading the protected branch.
+
+Channel changes resolve the requested source and save the channel atomically
+under the deployment lock. They preserve the installed pair, prior rollback
+selection and compatibility baseline. Automatic updates require a fast-forward.
+Across diverged branches the administrator must select a reviewed version
+reachable from the destination branch. Rollback uses the saved local pair
+independently of the configured channel. See [channel selection](../installation.md#choose-or-change-the-update-channel).
 
 Panel address changes use the same deployment lock and journal, but stage
 only a web release and preserve the paired app revision and app rollback

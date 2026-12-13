@@ -28,6 +28,15 @@ Kvazar Gateway — самостоятельный VPN-клиент для Linux 
 
 ## Установка с веб-панелью
 
+Установщик берёт первую версию из текущей Git-копии. Параметр `--channel`
+задаёт источник последующих обновлений приложения и панели.
+
+| Канал | Что установит `sudo kvazar-gateway update` |
+| --- | --- |
+| `main` (по умолчанию) | Последний коммит основной ветки |
+| `dev` | Последний коммит ветки разработки для тестового шлюза |
+| `stable` | Наибольшую версию с тегом `vX.Y.Z` в истории `main`. Требуется хотя бы один стабильный тег |
+
 Выполните команды на шлюзе, подставив свой LAN-интерфейс вместо `end0`.
 Если проверка сообщает об отсутствующих зависимостях, просмотрите план
 установки и устраните ошибки, которые он не может исправить сам.
@@ -37,6 +46,25 @@ Kvazar Gateway — самостоятельный VPN-клиент для Linux 
   cd /opt/kvazar-gateway || exit
   sudo ./install.sh --check
   sudo ./install.sh --dry-run && sudo ./install.sh --panel --interface end0
+)
+```
+
+**Для чистого ODROID на канале разработки** используйте следующий вариант
+установки. На системе с Git выберите проверенный коммит `dev` на GitHub,
+подставьте его полный хеш в `approved` и проверьте имя интерфейса через
+`ip -br -4 addr`. Для этого примера каталог установки должен быть свободен.
+
+```bash
+(
+  set -eu
+  approved='<полный хеш проверенного коммита dev>'
+  sudo git clone --branch dev --single-branch --no-recurse-submodules \
+    --template= -c core.hooksPath=/dev/null \
+    https://github.com/GilTex23/kvazar-gateway.git /opt/kvazar-gateway
+  cd /opt/kvazar-gateway
+  test "$(sudo git rev-parse HEAD)" = "$approved"
+  sudo ./install.sh --dry-run
+  sudo ./install.sh --panel --interface end0 --channel dev
 )
 ```
 
@@ -97,13 +125,31 @@ curl --proxy socks5h://127.0.0.1:10808 --head https://example.org
 SSH. Контроллер получает версию из настроенного Git-источника.
 
 ```bash
+sudo kvazar-gateway update --show-channel
 sudo kvazar-gateway update --check
 sudo kvazar-gateway update
 ```
 
 `update --check` показывает доступную ревизию. Совместимость с установленным
 состоянием проверяется на этапе подготовки `update`. Для отката установленной
-пары ядра и панели используйте `sudo kvazar-gateway rollback`.
+пары ядра и панели используйте `sudo kvazar-gateway rollback`. Откат доступен
+после первого успешного обновления и сохраняет выбранный канал.
+
+### Смена канала
+
+Например, для возврата с `dev` на `main` выполните
+`sudo kvazar-gateway update --set-channel main`. Аналогично можно выбрать
+`dev` или `stable`. Контроллер проверит источник и сохранит канал, если
+найдёт целевую версию. Переключение канала само по себе не запускает установку.
+
+- При `fast_forward: true` используйте обычную команду `sudo kvazar-gateway update`.
+- При `fast_forward: false` ветки разошлись или целевая версия старше.
+  Сверьте полный хеш из `new_revision` с проверенным коммитом целевой ветки.
+  Для явного перехода выполните `sudo kvazar-gateway update '<полный хеш>'`.
+  Проверки совместимости и откат действуют и для явного перехода.
+
+На установках со старым контроллером для доступа к этим параметрам один раз
+обновите контроллер из проверенной ревизии с поддержкой `dev`.
 
 ### Когда обновлять контроллер
 
@@ -124,7 +170,8 @@ sudo kvazar-gateway update
 (
   cd /opt/kvazar-gateway || exit
   approved='<проверенный полный хеш целевой ревизии>'
-  changes=$(sudo git status --porcelain --untracked-files=all --ignored=matching) &&
+  changes=$(sudo git status --porcelain --untracked-files=all --ignored=matching \
+    -- . ':(exclude)deploy/compose/.env') &&
     test -z "$changes" &&
     test "$(sudo git rev-parse HEAD)" = "$approved" &&
     sudo ./install.sh --refresh-update-controller &&

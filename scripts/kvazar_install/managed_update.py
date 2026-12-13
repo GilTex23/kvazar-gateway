@@ -249,13 +249,18 @@ class Update:
                 action="None",
             )
 
-    def run(self, action: str, ref: str | None) -> None:
+    def run(self, action: str, ref: str | None, *, set_channel: str | None = None) -> None:
         safe_roots(self.paths)
         selected = LoadSettings(self.settings)
         state = Selection.read(self.state)
+        if action == "show-channel":
+            print(selected.channel)
+            return
         if state.pending:
-            if action == "check":
-                raise InstallError("Recover the interrupted deployment before checking for updates")
+            if action == "check" or set_channel is not None:
+                raise InstallError(
+                    "Recover the interrupted deployment before checking or changing channels"
+                )
             with locked(), lock(web.WEB_LOCK):
                 self.restore(state, selected.ca)
             self.report(
@@ -277,30 +282,43 @@ class Update:
             work = Path(temporary)
             git_repo = work / "git"
             git_repo.mkdir()
+            channel = selected.channel if set_channel is None else set_channel
             target = update_source.resolve(
-                git_repo, selected.source, selected.channel, ref, ssh_config=selected.ssh_config
+                git_repo, selected.source, channel, ref, ssh_config=selected.ssh_config
             )
             self.target_revision = target
             if len(target) != len(state.current.revision):
                 raise InstallError(
                     "The trusted origin and installed revision use different Git object formats"
                 )
-            if (
+            needs_explicit_ref = (
                 ref is None
                 and target != state.current.revision
-                and update_source.git(
-                    git_repo, "merge-base", state.current.revision, target, check=False
+                and not update_source.is_ancestor(git_repo, state.current.revision, target)
+            )
+            if set_channel is not None:
+                if channel != selected.channel:
+                    save(self.settings, {**selected.data, "channel": channel})
+                self.report(
+                    "channel_selected",
+                    state.current.revision,
+                    target,
+                    channel=channel,
+                    installed_revision=state.current.revision,
+                    fast_forward=not needs_explicit_ref,
                 )
-                != state.current.revision
-            ):
+                return
+            if needs_explicit_ref:
                 raise InstallError(
-                    "The channel is not a fast-forward from the installed revision; select an explicit version"
+                    f"The {channel} channel is not a fast-forward from the installed revision. "
+                    f"Review {target} and select an explicit version"
                 )
             if action == "check":
                 self.report(
                     "checked",
                     state.current.revision,
                     target,
+                    channel=channel,
                     installed_revision=state.current.revision,
                 )
                 return
@@ -344,9 +362,10 @@ class Update:
 class LoadSettings:
     def __init__(self, path: Path) -> None:
         data = load(path)
+        self.data = data
         self.source = update_source.trusted_origin(data["source"])
         self.channel = data["channel"]
-        if self.channel not in {"main", "stable"}:
+        if self.channel not in update_source.CHANNELS:
             raise InstallError("Unknown trusted update channel")
         self.ca = Path(data["ca"]) if data["ca"] is not None else None
         if self.ca is not None and not self.ca.is_absolute():
@@ -503,9 +522,16 @@ def refresh_controller(repository: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(prog="kvazar-gateway", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    update = commands.add_parser("update")
-    update.add_argument("ref", nargs="?")
-    update.add_argument("--check", action="store_true")
+    update = commands.add_parser("update", allow_abbrev=False)
+    options = update.add_mutually_exclusive_group()
+    options.add_argument("ref", nargs="?")
+    options.add_argument("--check", action="store_true")
+    options.add_argument("--show-channel", action="store_true", help="Print the saved channel")
+    options.add_argument(
+        "--set-channel",
+        choices=update_source.CHANNELS,
+        help="Verify and save the update channel without deploying a release",
+    )
     commands.add_parser("rollback")
     commands.add_parser("refresh-controller")
     address = commands.add_parser("panel-address")
@@ -521,14 +547,12 @@ def main() -> int:
     adoption = commands.add_parser("adopt")
     adoption.add_argument("--installed-ref")
     adoption.add_argument("--update-source")
-    adoption.add_argument("--channel", choices=("main", "stable"), default="main")
+    adoption.add_argument("--channel", choices=update_source.CHANNELS, default="main")
     adoption.add_argument("--ca", type=Path, default=DEFAULT_CA)
     adoption.add_argument("--ssh-config", type=Path)
     repair = commands.add_parser("repair-ssh")
     repair.add_argument("--ssh-config", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "update" and args.check and args.ref:
-        parser.error("--check uses the configured release channel")
     try:
         if os.geteuid():
             raise InstallError("Run this operation with sudo")
@@ -566,8 +590,13 @@ def main() -> int:
             with lock(UPDATE_LOCK):
                 manager = Update(Paths())
                 try:
-                    action = "check" if args.command == "update" and args.check else args.command
-                    manager.run(action, getattr(args, "ref", None))
+                    if args.command == "rollback":
+                        manager.run("rollback", None)
+                    elif args.show_channel:
+                        manager.run("show-channel", None)
+                    else:
+                        action = "check" if args.check else "update"
+                        manager.run(action, args.ref, set_channel=args.set_channel)
                 except ERRORS as error:
                     if present(manager.state):
                         status = Selection.read(manager.state)

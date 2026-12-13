@@ -11,7 +11,7 @@ from .storage import verify_path
 
 REVISION = r"(?:[a-f0-9]{40}|[a-f0-9]{64})"
 STABLE = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-MAIN = "refs/remotes/kvazar/main"
+CHANNELS = ("main", "dev", "stable")
 SSH = (
     "/usr/bin/ssh",
     "-o",
@@ -164,17 +164,23 @@ def revision(repo: Path, ref: str) -> str:
     return value
 
 
-def on_main(repo: Path, ref: str) -> bool:
-    return git(repo, "merge-base", ref, MAIN, check=False) == ref
+def is_ancestor(repo: Path, ref: str, tip: str) -> bool:
+    return git(repo, "merge-base", ref, tip, check=False) == ref
 
 
 def resolve(
     repo: Path, source: str, channel: str, target: str | None, *, ssh_config: Path | None = None
 ) -> str:
-    if target is not None and not re.fullmatch(rf"{REVISION}|{STABLE}|origin/main", target):
-        raise InstallError(
-            "Select origin/main, a stable vMAJOR.MINOR.PATCH tag, or a full commit ID"
-        )
+    if channel not in CHANNELS:
+        raise InstallError("Unknown trusted update channel")
+    branch = "dev" if channel == "dev" else "main"
+    if target is not None and target != f"origin/{branch}" and not re.fullmatch(REVISION, target):
+        if branch == "dev":
+            raise InstallError("Select origin/dev or a full commit ID from origin/dev")
+        if not re.fullmatch(STABLE, target):
+            raise InstallError(
+                "Select origin/main, a stable vMAJOR.MINOR.PATCH tag, or a full commit ID"
+            )
     ssh_config = ssh_config_for(source, ssh_config)
     # Clone negotiates the origin's object format before initializing the candidate repository.
     git(
@@ -185,7 +191,7 @@ def resolve(
         "--single-branch",
         "--no-tags",
         "--branch",
-        "main",
+        branch,
         "--origin",
         "kvazar",
         "--",
@@ -193,17 +199,17 @@ def resolve(
         ".",
         ssh_config=ssh_config,
     )
-    main = revision(repo, MAIN)
-    if target == "origin/main" or (target is None and channel == "main"):
-        return main
+    tip = revision(repo, f"refs/remotes/kvazar/{branch}")
+    if target == f"origin/{branch}" or (target is None and channel != "stable"):
+        return tip
     if target is not None and re.fullmatch(REVISION, target):
-        if len(target) != len(main):
+        if len(target) != len(tip):
             raise InstallError(
                 "The requested commit has a different Git object format from the trusted origin"
             )
         selected = revision(repo, target)
-        if not on_main(repo, selected):
-            raise InstallError("The requested commit is outside the protected origin/main history")
+        if not is_ancestor(repo, selected, tip):
+            raise InstallError(f"The requested commit is outside the origin/{branch} history")
         return selected
     git(
         repo,
@@ -217,13 +223,13 @@ def resolve(
     )
     if target is not None:
         selected = revision(repo, f"refs/tags/{target}")
-        if not on_main(repo, selected):
+        if not is_ancestor(repo, selected, tip):
             raise InstallError("The requested stable tag is outside protected origin/main history")
         return selected
     for tag in git(repo, "tag", "--list", "--sort=-version:refname").splitlines():
         if re.fullmatch(STABLE, tag):
             selected = revision(repo, f"refs/tags/{tag}")
-            if on_main(repo, selected):
+            if is_ancestor(repo, selected, tip):
                 return selected
     raise InstallError("The trusted origin has not published a stable version on origin/main")
 

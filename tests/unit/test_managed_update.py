@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict
@@ -142,9 +143,10 @@ def test_trusted_channel_and_explicit_version_use_exact_commits(tmp_path: Path) 
     git("commit", "-am", "Second")
     new = git("rev-parse", "HEAD")
     git("tag", "v2.0.0-rc")
-    git("checkout", "-b", "unreviewed")
+    git("checkout", "-b", "dev", old)
     source.write_text("unreviewed\n", encoding="utf-8")
     git("commit", "-am", "Unreviewed")
+    development = git("rev-parse", "HEAD")
     git("tag", "v3.0.0")
 
     def resolve(name: str, channel: str, ref: str | None = None) -> str:
@@ -156,6 +158,18 @@ def test_trusted_channel_and_explicit_version_use_exact_commits(tmp_path: Path) 
     assert resolve("stable", "stable") == old
     assert resolve("explicit-tag", "main", "v1.0.0") == old
     assert resolve("explicit-sha", "main", old) == old
+    assert resolve("dev", "dev") == development
+    assert resolve("dev-ref", "dev", "origin/dev") == development
+    assert resolve("dev-sha", "dev", development) == development
+    assert resolve("dev-base", "dev", old) == old
+    with pytest.raises(InstallError, match="origin/dev"):
+        resolve("dev-stable", "dev", "v3.0.0")
+    with pytest.raises(InstallError, match="origin/main"):
+        resolve("wrong-channel", "main", "origin/dev")
+    with pytest.raises(InstallError, match="outside the origin/dev"):
+        resolve("main-only", "dev", new)
+    with pytest.raises(InstallError, match="outside the origin/main"):
+        resolve("dev-only", "main", development)
     with pytest.raises(InstallError, match="outside protected"):
         resolve("outside", "main", "v3.0.0")
     assert source.read_text(encoding="utf-8") == "unreviewed\n"
@@ -256,6 +270,88 @@ def test_update_check_leaves_both_selections_and_redacts_history(
     assert report["history"][0]["result"] == "failed"
     assert "private diagnostic" not in repr(report)
     assert system_changes == []
+    assert update.Selection.read(manager.state) == installed
+
+
+def test_channel_cli_changes_only_settings_then_updates_and_rolls_back(
+    deployment: tuple[update.Update, update.Selection, update.Release, list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manager, installed, target, calls, _ca = deployment
+    settings = update.load(manager.settings)
+    settings["ssh_config"] = "/root/.ssh/fixture.conf"
+    settings["source"] = "git@example.invalid:project/app.git"
+    update.save(manager.settings, settings)
+    monkeypatch.setattr(update, "Update", lambda _paths: manager)
+    monkeypatch.setattr(host, "inspect_platform", lambda: None)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    def cli(*args: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["kvazar-gateway", *args])
+        return update.main()
+
+    def resolve(
+        _repo: Path, source: str, channel: str, ref: str | None, *, ssh_config: Path | None
+    ) -> str:
+        assert source == settings["source"]
+        assert ssh_config == Path(settings["ssh_config"])
+        if channel == "stable":
+            raise InstallError("No stable tag")
+        return target.revision if channel == "dev" else installed.current.revision
+
+    monkeypatch.setattr(update_source, "resolve", resolve)
+    monkeypatch.setattr(update_source, "is_ancestor", lambda *_args: True)
+    monkeypatch.setattr(update_source, "archive", lambda *_args: None)
+    monkeypatch.setattr(update_source, "formats", lambda _repo: {})
+    monkeypatch.setattr(
+        update_runtime, "stage_native", lambda *_args: manager.app.releases / target.app
+    )
+    monkeypatch.setattr(
+        update_runtime, "stage_web", lambda *_args, **_kw: manager.web.releases / target.web
+    )
+
+    assert cli("update", "--show-channel") == 0
+    assert capsys.readouterr().out.strip() == "main"
+    for args in (("--check", "--set-channel", "dev"), ("--set-channel", "dev", target.revision)):
+        with pytest.raises(SystemExit) as error:
+            cli("update", *args)
+        assert error.value.code == 2
+    assert cli("update", "--check") == 0
+    assert update_observation(manager.paths)["availability"]["available"] is False
+    assert cli("update", "--set-channel", "stable") == 1
+    assert update.load(manager.settings) == settings
+    assert cli("update", "--set-channel", "dev") == 0
+    assert update.load(manager.settings) == {**settings, "channel": "dev"}
+    assert update_observation(manager.paths)["availability"] is None
+    assert cli("update", "--check") == 0
+    assert update_observation(manager.paths)["availability"]["target_revision"] == target.revision
+    assert update.Selection.read(manager.state) == installed
+    assert calls == []
+    assert cli("update") == 0
+    assert update.Selection.read(manager.state) == update.Selection(target, installed.current)
+    assert cli("rollback") == 0
+    assert update.Selection.read(manager.state) == update.Selection(installed.current, target)
+    assert update.LoadSettings(manager.settings).channel == "dev"
+
+
+def test_channel_change_rejects_pending_and_requires_explicit_divergent_target(
+    deployment: tuple[update.Update, update.Selection, update.Release, list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager, installed, target, calls, _ca = deployment
+    update.save(manager.state, asdict(update.Selection(installed.current, pending=target)))
+    with pytest.raises(InstallError, match="interrupted"):
+        manager.run("update", None, set_channel="dev")
+    assert update.LoadSettings(manager.settings).channel == "main"
+    assert update.Selection.read(manager.state).pending == target
+    update.save(manager.state, asdict(installed))
+    monkeypatch.setattr(update_source, "resolve", lambda *_args, **_kw: target.revision)
+    monkeypatch.setattr(update_source, "is_ancestor", lambda *_args: False)
+    manager.run("update", None, set_channel="dev")
+    with pytest.raises(InstallError, match="fast-forward"):
+        manager.run("update", None)
+    assert calls == []
     assert update.Selection.read(manager.state) == installed
 
 

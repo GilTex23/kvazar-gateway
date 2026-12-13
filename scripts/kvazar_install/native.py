@@ -133,6 +133,7 @@ def update_observation(paths: Paths) -> dict[str, Any]:
     log = paths.config / "app-update.log"
     history: list[dict[str, Any]] = []
     checked = None
+    before_channel_change = False
     if present(log):
         verify_path(log, mode=0o600)
         with os.fdopen(os.open(log, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
@@ -155,7 +156,14 @@ def update_observation(paths: Paths) -> dict[str, Any]:
                     or not re.fullmatch(revision_pattern, target)
                 ):
                     continue
-                if result in {"checked", "up_to_date"} and old == installed and checked is None:
+                if result == "channel_selected":
+                    before_channel_change = True
+                if (
+                    not before_channel_change
+                    and result in {"checked", "up_to_date"}
+                    and old == installed
+                    and checked is None
+                ):
                     checked = {
                         "time_unix": at,
                         "available": old != target,

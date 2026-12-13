@@ -19,6 +19,11 @@ cd /opt/kvazar-gateway
 sudo ./install.sh --panel --interface end0
 ```
 
+The first install uses the reviewed source checkout. The default update
+channel is `main`. For a development host, clone the `dev` branch, verify its
+full commit ID, then run `sudo ./install.sh --panel --interface end0 --channel dev`.
+See [update channels](#choose-or-change-the-update-channel) for later changes.
+
 The default is HTTPS only on port 8443. Choose `--listeners http` for
 HTTP only or `--listeners both` to enable both. `--http-port` defaults to
 8080; `--port` controls HTTPS. For example:
@@ -75,11 +80,9 @@ The panel installer records the installed revision and installs the stable
 sudo kvazar-gateway update
 ```
 
-By default the updater uses protected `origin/main` from the saved Git origin.
-`--channel stable` at install or adoption selects the highest published
-`vMAJOR.MINOR.PATCH` tag reachable from that branch. Configure only an origin
-whose branch and tags you trust. Use an explicit tag or full commit from the
-same history to choose a version:
+The updater fetches the configured channel from the saved Git origin. Use
+an explicit version from the selected history to pin a deployment. Use
+`rollback` to restore the previous coordinated native and panel selection.
 
 ```bash
 sudo kvazar-gateway update '<verified full commit or vMAJOR.MINOR.PATCH>'
@@ -104,6 +107,41 @@ switching time. An interrupted switching journal is recovered by the next
 interruption recovery if you still want the new revision. Keep the saved
 previous images in the local Docker store.
 
+### Choose or change the update channel
+
+Use `--channel` with `install.sh --panel` or `install.sh --adopt-updates`.
+The administrator chooses a trusted origin and branch for installed code.
+
+| Channel | Default target | Explicit versions |
+| --- | --- | --- |
+| `main` (default) | Tip of `origin/main` | `origin/main`, a stable tag or a full commit ID on that branch |
+| `dev` | Tip of `origin/dev` | `origin/dev` or a full commit ID on that branch |
+| `stable` | Highest `vMAJOR.MINOR.PATCH` tag reachable from `origin/main` | Same as `main` |
+
+Use the installed CLI to read the saved channel offline or change it under
+the deployment lock. For example, to follow development builds:
+
+```bash
+sudo kvazar-gateway update --show-channel
+sudo kvazar-gateway update --set-channel dev
+```
+
+Changing the channel resolves the target before saving the setting. An
+unavailable branch or a missing stable release leaves the previous setting
+in place. The command reports `new_revision` and `fast_forward` and leaves
+both installed selections and their rollback history in place. Finish any
+interrupted deployment before changing channels.
+
+With `fast_forward: true`, run `sudo kvazar-gateway update --check` and then
+`sudo kvazar-gateway update`. With `fast_forward: false`, such as when
+returning from a development build ahead of `main`, verify the full target
+commit and run `sudo kvazar-gateway update '<verified full commit ID>'`.
+Explicit selection still requires a compatible release. Rollback restores
+the previous pair locally and retains the saved channel for subsequent updates.
+
+Older controllers need a one-time [refresh](#refresh-the-installed-update-controller)
+from a reviewed checkout supporting the channel options.
+
 ### Refresh the installed update controller
 
 `kvazar-gateway update` uses the installed controller, which fetches the
@@ -127,7 +165,8 @@ select that same target explicitly:
 (
   cd /opt/kvazar-gateway || exit
   approved='<full approved target commit ID>'
-  changes=$(sudo git status --porcelain --untracked-files=all --ignored=matching) &&
+  changes=$(sudo git status --porcelain --untracked-files=all --ignored=matching \
+    -- . ':(exclude)deploy/compose/.env') &&
     test -z "$changes" &&
     test "$(sudo git rev-parse HEAD)" = "$approved" &&
     sudo ./install.sh --refresh-update-controller &&

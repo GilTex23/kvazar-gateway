@@ -15,6 +15,22 @@ affect the correctness of the stage being entered.
 | 7 | UI/UX design and React and TypeScript implementation for the [web panel scope](web-panel.md), including the setup wizard | Architecture and API agreement recorded before frontend work. Verify the P0 user workflows and pass Vitest and Playwright for secure setup, routing policy changes and update/rollback. |
 | 8 | Recovery, backups, hardening, Deployment & Release Manager, and stable release | The [1.0.0 release checklist](release-candidate.md) separates CI, disposable environments and physical hardware. Verify clean installs, Safari on a physical iPhone, the actual Compose lifecycle, ODROID reboot and release signing before publication. |
 
+## Stage 8 development update channel
+
+On 2026-12-13 the operator requested an opt-in `dev` channel for the ODROID
+development host. The [deployment decision](adr/0010-root-owned-git-deployment.md#managed-live-app-deployment)
+and [channel guide](installation.md#choose-or-change-the-update-channel)
+cover selection at installation, later channel changes and rollback.
+
+Windows validation passed Ruff, Mypy and ShellCheck for the installer and
+channel examples. With Python 3.13, pytest passed 247 tests with 88 skips.
+Ubuntu 26.04 AMD64 under WSL with Python 3.14 ran the managed update and
+panel installer suites rootless, with 25 passes and two root-only TLS skips.
+Local Git fixtures covered diverged histories, explicit commits and stable
+tag selection. Injected host operations covered CLI channel selection,
+coordinated update and rollback. Clean ARM64 installation, installed Compose
+switching and rollback on ODROID remain open.
+
 ## Stage 8 public source preparation
 
 On 2026-12-12, a Windows review of `5e73b8a` covered the local Git history and

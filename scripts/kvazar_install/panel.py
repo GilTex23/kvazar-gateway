@@ -21,6 +21,7 @@ from .artifacts import InstallError
 from .native import NATIVE_FILES, Paths, read_app
 from .panel_tls import issue, make_ca, verify_tls
 from .storage import present, read_small, sync_dir, verify_path, write_atomic
+from .update_source import CHANNELS
 
 ROOT = Path(__file__).resolve().parents[2]
 WEB = Path("/etc/kvazar-web")
@@ -412,7 +413,7 @@ def main() -> int:
     parser.add_argument("--http-port", type=int, default=8080)
     parser.add_argument("--installed-ref")
     parser.add_argument("--update-source")
-    parser.add_argument("--channel", choices=("main", "stable"), default="main")
+    parser.add_argument("--channel", choices=CHANNELS, default="main")
     parser.add_argument("--ssh-config", type=Path)
     parser.add_argument("--hostname")
     args = parser.parse_args()

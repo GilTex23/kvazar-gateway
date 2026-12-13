@@ -48,7 +48,7 @@ fi
 if [[ ${1:-} == --panel ]]; then
     shift
     if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-        printf '%s\n' 'Usage: sudo ./install.sh --panel --interface LAN_INTERFACE [--listeners https|http|both] [--hostname NAME] [--port 8443] [--http-port 8080] [--update-source ORIGIN] [--installed-ref COMMIT] [--channel main|stable] [--ssh-config /absolute/path]'
+        printf '%s\n' 'Usage: sudo ./install.sh --panel --interface LAN_INTERFACE [--listeners https|http|both] [--hostname NAME] [--port 8443] [--http-port 8080] [--update-source ORIGIN] [--installed-ref COMMIT] [--channel main|dev|stable] [--ssh-config /absolute/path]'
         exit 0
     fi
     [[ $EUID == 0 ]] || kvazar_error 'Run this operation with sudo'
