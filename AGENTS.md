@@ -23,6 +23,7 @@ for a known name or literal. Read the relevant source range for implementation d
 | --- | --- |
 | trace a task from a symbol, route or file | `context("task", max_tokens=1200)` |
 | bearings in an unfamiliar area | `get_project_overview()` |
+| SQLAlchemy field, API consumers and tests | `trace_field("Order.status")` |
 | every layer touching one entity | `get_domain_slice("orders")` |
 | find a symbol by name or docstring | `search_symbol("...")` |
 | one declaration, with source if short | `get_definition("name")` |
@@ -32,8 +33,18 @@ for a known name or literal. Read the relevant source range for implementation d
 | what is in a file | `get_file_outline("path")` |
 | which file do I want | `get_directory_outline("path")` |
 | module boundaries | `get_imports("path")` |
+| check index freshness | `get_index_status()` |
 | what I am editing and what it breaks | `get_change_impact()` |
 | an HTTP route end to end | `trace_endpoint("/orders/{id}")` |
+
+Output sizes measured on this graph for the largest indexed files (o200k_base).
+Session costs also depend on the task, tool calls and subsequent reads.
+
+| File | `Read` | `get_file_outline` |
+| --- | --- | --- |
+| `agent/kvazar_agent/management.py` | ~20.2k tokens | ~1.2k tokens |
+| `tests/integration/stage5_gateway.py` | ~16.8k tokens | ~1.1k tokens |
+| `tests/unit/test_management_acceptance.py` | ~13k tokens | ~1.3k tokens |
 
 A result tagged `[heuristic]` is inferred from names, types or route patterns.
 Check the call site to confirm it. `third-party` identifies a library symbol

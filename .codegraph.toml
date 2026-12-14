@@ -1,9 +1,12 @@
 # Written by `codegraph init`. Edit freely -- nothing regenerates this.
 [project]
+config_version = 1
 root = "."
 db_path = ".codegraph/graph.db"
 
 [index]
+python_semantics = false
+python_interpreter = ""
 include = [
     "agent/",
     "backend/",
@@ -16,7 +19,7 @@ include = [
     "uninstall.sh",
     "update.sh",
 ]
-languages = ["python", "typescript", "deployment"]
+languages = ["javascript", "python", "typescript", "deployment"]
 exclude = [
     "**/node_modules/**",
     "**/.venv/**",
@@ -44,6 +47,7 @@ record_usage = true
 # Reconstructs the links the language cannot express -- HTTP routes for
 # fastapi, hooks and template parts for wordpress.
 [bridge]
+frontend_base_path = ""
 enabled = true
 backend_framework = "fastapi"
 frontend_api_dir = "frontend/src/api.ts"

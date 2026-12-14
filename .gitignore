@@ -51,3 +51,5 @@ playwright-report/
 .codex/
 .mcp.json
 .claude/
+
+.codegraph.toml
