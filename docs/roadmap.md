@@ -15,6 +15,177 @@ affect the correctness of the stage being entered.
 | 7 | UI/UX design and React and TypeScript implementation for the [web panel scope](web-panel.md), including the setup wizard | Architecture and API agreement recorded before frontend work. Verify the P0 user workflows and pass Vitest and Playwright for secure setup, routing policy changes and update/rollback. |
 | 8 | Recovery, backups, hardening, Deployment & Release Manager, and stable release | The [1.0.0 release checklist](release-candidate.md) separates CI, disposable environments and physical hardware. Verify clean installs, Safari on a physical iPhone, the actual Compose lifecycle, ODROID reboot and release signing before publication. |
 
+## Stage 8 handoff from v1.0.0-rc.1
+
+Start with P0 recovery tests on `dev`. The field build was `v1.0.0-rc.1`
+(`65c8b76`). Preserve that tag. The proposed next candidate is
+`v1.0.0-rc.2`, followed by further candidates as needed. Publish `v1.0.0`
+only after the [release checklist](release-candidate.md) passes. Test the
+upgrade from RC1 with its installed update controller, including rollback.
+The stable channel skips prerelease tags. Test candidate selection by full
+commit in the supported history on a disposable installation.
+
+These are proposed delivery priorities within Stage 8. Existing release
+gates still apply. Agree on the [open design questions](adr/0017-rc1-follow-up.md)
+and API contracts before implementing UI changes.
+
+| Priority | Target | Work |
+| --- | --- | --- |
+| P0 | Next candidate | Native service watchdog, recovery from link loss, independent host routing and DNS, and recovery without the panel. |
+| P1 | 1.0.0 | Optional SMTP alerts configured in the panel, unified DHCP wizard, device identification, usage totals and recent history, and operator recovery instructions. |
+| P2 | Proposed 1.1.0 | Hardware watchdog evaluation, longer history, usage alerts and richer identification. |
+
+### P0 unattended recovery
+
+On Orange Pi Zero 3 (1 GiB, Armbian Trixie ARM64), the operator reported
+working LAN GATEWAY and managed DHCP. Read-only inspection of RC1 logs on
+2026-12-25 showed two carrier losses lasting 132 and 126 seconds. The
+second overlapped the 04:00 scheduled restart. Xray exited with status 255
+and guard verification failed. The link returned at 04:02 and Xray next
+started at 08:12 after a panel request. No extra operator Stop was recorded.
+The cause of the link losses and the exact Xray error remain unknown.
+This is incident evidence. Recovery acceptance remains open.
+
+1. Reproduce both incidents with injected events, then isolated Linux
+   namespaces. Start with `management.py` scheduled recovery and the stop
+   paths in `runtime.py`. Cover link loss before, during and after a restart,
+   an Xray exit just after startup, a slow router after reboot and repeated
+   network interruptions. Keep preventive scheduling independent of recovery.
+2. Verify automatic recovery without a browser or Docker. Keep protected
+   traffic blocked during failure. Test Stop during retry, explicit pause,
+   expired subscriptions, invalid profiles and duplicate schedule saves.
+   Verify each slot runs at most once and no stale intent restarts Xray.
+3. Check actual VPN and DIRECT egress, DNS over UDP and TCP, retained and
+   new DHCP leases, and local management access after recovery. Record
+   downtime, retry count and the last safe error category. Repeat on isolated
+   ARM64 hardware before an explicitly authorized live trial.
+4. Show the last interruption, reason, next retry and recovery outcome.
+   Give operators a short offline recovery guide for both DHCP modes,
+   including how to restore router DHCP without two servers. Distinguish
+   a temporary link outage from complete loss of the gateway host.
+
+### P0 native service watchdog
+
+- Extend the existing native recovery controller. Keep the Netplan rollback
+  watchdog independent. Detect missed controller runs and distinguish an
+  inactive service from a running process that fails readiness checks.
+- Check carrier, upstream route, guard, Xray, LAN DNS and managed DHCP
+  against the selected mode and operator intent. Track panel availability
+  separately. A failed external probe alone must never trigger a restart.
+- Require sustained failure, retry with backoff and cap restarts per time
+  window. Escalate persistent faults to the operator. Keep monitoring for
+  recovery. Never reboot the board automatically in this phase.
+- Verify stalled checks, a stopped timer, repeated link changes, deliberate
+  Stop, maintenance, failed DNS and Docker downtime. Confirm no restart
+  loop, duplicate DHCP server or unintended direct traffic.
+
+### P1 SMTP notifications
+
+- Keep monitoring local to the gateway. A powered-off or frozen host cannot
+  send alerts. After recovery, report only events supported by saved evidence.
+- Add an optional Notifications section in Settings. Include SMTP host,
+  port, implicit TLS or required STARTTLS, username, replaceable credential,
+  sender, recipients, event selection, test message and last delivery status.
+  Keep delivery off until explicitly enabled. See [ADR 0017](adr/0017-rc1-follow-up.md).
+- Offer outage and recovery notices with time, duration and action taken.
+  Include exhausted retries, DNS or DHCP failure, approaching subscription
+  expiry, refresh failures and update or rollback results. Suppress expected
+  maintenance interruptions and repeated alerts for the same incident.
+- Queue a bounded incident summary during outages. If service returns before
+  delivery, send one resolved summary with the original timestamps. Keep
+  local incident history available even when delivery fails.
+- Test against an injected SMTP server with TLS and authentication failures,
+  network loss, reboot, a full queue and repeated events. Verify redaction,
+  retry limits and that mail delivery cannot delay network recovery.
+
+### P1 device identification
+
+RC1 showed 12 leases, five without a hostname, and 11 devices in the
+operator's snapshots. The device view uses IPv4 neighbors and policy
+bindings. A lease alone does not establish current reachability.
+
+- Join lease and observation data by LAN interface and MAC. Show editable
+  local aliases consistently in Devices, Leases, search and usage reports.
+  Fall back to the current hostname, a labeled last known name, then an
+  identifiable placeholder with the IPv4 or a short MAC suffix.
+- Show address, lease expiry, last observation and confidence separately.
+  Explain lease-only rows and stale observations. Do not infer wired or
+  wireless access from the gateway's Ethernet port.
+- Test missing and duplicate names, expired leases, IP reuse, private MAC
+  rotation and alias persistence after reboot. Never transfer DIRECT or
+  usage history to another device solely because it inherited an IP.
+
+### P1 per-device traffic accounting
+
+- Show bytes received, sent and combined from the client's perspective,
+  current rates, last traffic time and cumulative usage since a visible
+  start date. Include today, yesterday, the last seven days and this month.
+  Provide hourly and daily views, peak rate with sampling interval, and
+  a sortable list of the largest consumers for the selected period.
+- Count only observed client traffic through Kvazar. Exclude host traffic,
+  local administration and duplicate counts across forwarding, NAT and
+  proxy legs. Distinguish unavailable data, gaps and measured zero.
+  Explain coverage limits for IPv6, direct router access and local traffic.
+- Validate two clients with known transfers in both directions, including
+  simultaneous flows, policy switches and counter resets. Check clock
+  changes, midnight, restart, reboot, upgrade, rollback and storage limits.
+  Measure error, CPU, peak RAM and daily SD writes on the 1 GiB board.
+
+### P2 proposed follow-ups
+
+- Evaluate a hardware watchdog on supported boards in isolation. Require
+  explicit opt-in, boot-loop protection and a tested recovery procedure.
+  Loss of internet connectivity alone must never cause a reboot.
+- Compare billing periods, show monthly trends and offer opt-in local
+  usage alerts. Split VPN and DIRECT totals only when actual egress can
+  be attributed reliably. A routing policy alone does not prove egress.
+- Consider offline vendor hints for globally assigned MACs, optional local
+  name discovery and editable device icons. Label guesses and allow correction.
+- Add a pre-departure check for unattended homes covering restart recovery,
+  DNS, DHCP, IPv6 bypass, backup freshness and stable update readiness.
+  Explain when no stable tag has been published yet.
+
+## Stage 8 planned work for external DHCP
+
+The operator reported that an Orange Pi Zero 3 running Armbian Trixie
+ARM64 and Kvazar v1.0.0-rc.1 received its own IPv4 as the default gateway
+and first DNS server after reboot. The Archer AX53 reservation preserved
+the address but the host still accepted client DHCP options.
+
+- Before recommending changes to router Options 3 or 6, detect host DHCP
+  dependencies, including permanent leases and self-referencing routes or DNS.
+- Offer automatic host preparation directly in the external DHCP wizard.
+  Keep the management address, pin the verified upstream router and independent
+  host DNS, and reuse the native confirmation and rollback flow. Keep Kvazar
+  DHCPv4 off. Require no manual Netplan edits on supported hosts.
+- Withhold cutover guidance until readback succeeds. If the host already
+  points to itself, guide recovery using the verified upstream settings.
+  Explain unsupported configurations and how to restore router DHCP options
+  before reverting the host to DHCP.
+- Verify lease renewal, reboot, interrupted confirmation and rollback in an
+  isolated LAN, including the permanent reservation case. Check management
+  access, host DNS, upstream reachability and client routing separately.
+  Physical ARM64 verification of this fix remains pending.
+
+## Stage 8 planned unified DHCP wizard
+
+Replace the simultaneous host preparation and DHCP forms with one guided
+workflow. Ask who provides DHCP first. Show host IPv4, upstream gateway
+and host DNS separately from client DNS. For Kvazar DHCP, collect the
+address pool once, alongside lease duration and reservations. Reuse that
+pool for host validation and the saved DHCP configuration. Show the final
+values for review without asking the operator to re-enter them.
+
+Keep the timed host confirmation and automatic rollback independent of
+DHCP activation. Resume at the correct step after reconnecting. Require
+explicit router DHCP shutdown confirmation and a conflict check before
+starting Kvazar DHCP. Skip server settings for external DHCP.
+
+Verify both paths in browser tests, including editing the pool, reopening
+an existing configuration, interrupted confirmation and failed conflict
+checks. Confirm that edits invalidate stale plans and no step silently
+substitutes a different range.
+
 ## Stage 8 development update channel
 
 On 2026-12-13 the operator requested an opt-in `dev` channel for the ODROID

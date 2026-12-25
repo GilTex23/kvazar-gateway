@@ -130,6 +130,16 @@ from the reviewed release checkout.
   on unexpected Xray loss. The dnsmasq process and leases remained in place.
 - [x] Verify signing and checksum rejection using a disposable signer and
   source archive.
+- [ ] Reproduce RC1 carrier loss both during normal forwarding and during
+  scheduled restart. Verify guarded recovery, explicit Stop precedence,
+  DHCP and DNS without a running panel. See the [Stage 8 handoff](roadmap.md#stage-8-handoff-from-v100-rc1).
+- [ ] Verify watchdog retry limits, stalled controller detection and manual
+  Stop precedence. Test optional SMTP alerts with a local test relay,
+  including outage recovery, deduplication and credential redaction.
+- [ ] Verify host route and DNS independence after renewal and reboot with
+  external DHCP. Exercise the unified wizard and rollback in both DHCP modes.
+- [ ] Verify lease-only and unnamed devices, alias persistence and isolation
+  of policy and history across reassigned addresses.
 - [ ] Verify per-device byte accounting. Device observations currently expose
   reachability and availability of counters. Interface totals include host
   and client traffic for the measured link.
