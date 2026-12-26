@@ -105,7 +105,7 @@ export function DhcpSetup({ lan, showEditor, interceptionVerified, resource }: {
       {!data.package_available && !host?.current?.dynamic && !preparingHost(host) &&
         <ErrorNotice error={{ code: 'CAPABILITY_UNAVAILABLE', details: { reason_code: 'DHCPV4_PACKAGE_REQUIRED' } }}/>}
       {lan && !hasState && <DhcpForm key={JSON.stringify([lan.interface, data.configuration, host?.state === 'COMMITTED' && host.values])}
-        lan={lan} settings={data.configuration} pool={host?.state === 'COMMITTED' ? host.values : null}
+        lan={lan} settings={data.configuration} pool={host?.state === 'COMMITTED' && host.values && 'pool_start' in host.values ? host.values : null}
         blocked={blocked} onSave={(settings) => start({ kind: 'DHCPV4', action: 'CONFIGURE', settings })}/>}
       {data.configuration && <>
         {hasState && <dl className="grid">

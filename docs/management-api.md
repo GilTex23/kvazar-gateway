@@ -779,7 +779,8 @@ the previous protection intent, including across boot.
   running generation. A last-good file without committed running intent
   cannot authorize a launch. If the previous generation cannot be restored
   safely, stop proxying and preserve the GATEWAY guard. Clear the unusable
-  running intent and require a new explicit Start.
+  running intent and require a new explicit Start. Temporary prerequisite and
+  readiness failures follow the bounded retry rules below.
 - **Stop** is a priority command that preserves host mode, enrollment,
   subscription, selection and guard. Admission uses the reserved journal
   capacity and durably records the Stop fence before `202`, even while another
@@ -807,6 +808,53 @@ the previous protection intent, including across boot.
   timeout authorizes DIRECT. The receipt tells the operator to restore the
   trial client's ordinary upstream route. A client's ability to forward
   through a host with IPv4 forwarding off is outside this guarantee.
+
+### RC2 recovery observations
+
+`status.get` and `GET /api/v1/status` add an observed `recovery` value.
+Clients may omit the section on RC1. Fields are read-only and excluded from
+the configuration revision. UTC timestamps are nullable. A missing heartbeat
+means unknown, including immediately after boot.
+
+```ts
+type Incident = {
+  component: 'XRAY' | 'DHCP' | 'FORWARDING'
+  phase: 'IDLE' | 'WAIT_NETWORK' | 'BACKOFF' | 'VERIFYING' | 'READY' | 'NEEDS_OPERATOR'
+  reason: string | null
+  attempts: number
+  interrupted_at: string | null
+  next_retry_at: string | null
+  recovered_at: string | null
+  outcome: 'PENDING' | 'RECOVERED' | null
+}
+type Recovery = Incident & {
+  dhcp: Incident
+  forwarding: Incident
+  pause_requested: boolean
+  controller: 'UNKNOWN' | 'RUNNING' | 'READY' | 'DEGRADED'
+  last_completion: string | null
+  observer: 'UNKNOWN' | 'READY' | 'OVERDUE' | 'DISABLED' | 'RUNNING' | 'STALLED'
+  panel_service: 'UNKNOWN' | 'ACTIVE' | 'INACTIVE'
+}
+```
+
+The root incident covers Xray. Requested pause survives temporary downtime.
+Effective pause still requires ready interception. Safe reason codes exclude
+raw diagnostics. The panel service sample describes the systemd unit only.
+The observer reports missing samples as unknown after 150 seconds.
+A completion older than 90 seconds or an unfinished tick older than 180
+seconds signals degraded health. An observer wake has a 300-second cooldown.
+
+A committed generation survives temporary missing carrier, address, route
+or host resolver, including during a scheduled restart. Keep the guard
+closed and revalidate all launch prerequisites. A live but unready process
+needs two bad samples before replacement. Confirmed exit can be repaired on
+the next eligible tick. The retry timestamp is the earliest eligible time.
+At most one automatic Xray launch occurs per tick. The [approved budget](adr/0017-rc1-follow-up.md)
+applies independently to each component. A retry limit can expire. An
+approval denial or conflicting DHCP server requires operator action.
+An incident row can never authorize launch. Stop invalidates Xray retries
+and pending reloads. See [offline recovery](offline-recovery.md).
 
 ## Stable errors
 

@@ -125,7 +125,7 @@ def test_boot_waits_for_local_dns_and_reuses_the_saved_options(
     save(settings)
     intent, rendered = service.intent.read_bytes(), service.config.read_bytes()
     assert cli.main(["_dhcpv4-check"]) == 0
-    assert cli.main(["_dhcpv4-serve"]) == os.EX_TEMPFAIL
+    assert cli.main(["_dhcpv4-serve"]) == os.EX_UNAVAILABLE
     launch.assert_not_called()
     assert service.intent.read_bytes() == intent and service.config.read_bytes() == rendered
     assert cli.main(["_dhcpv4-check"]) == 0

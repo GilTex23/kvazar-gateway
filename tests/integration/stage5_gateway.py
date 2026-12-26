@@ -556,6 +556,67 @@ def verify_management(controller: Controller) -> None:
     )
 
 
+def wait_for_switch() -> None:
+    # Carrier on the host can return before the simulated switch port forwards.
+    for _ in range(100):
+        port = json.loads(run(BIN_IP, "-n", NS_LAN, "-j", "-d", "link", "show", "dev", "edge0"))[0]
+        if (
+            port["operstate"] == "UP"
+            and port["linkinfo"]["info_slave_data"]["state"] == "forwarding"
+        ):
+            return
+        time.sleep(0.1)
+    raise AssertionError("The fixture switch did not restore its LAN port")
+
+
+def verify_link_recovery(controller: Controller, management: Management, vpn_egress: str) -> None:
+    def link(state: str) -> None:
+        run(BIN_IP, "-n", NS_LAN, "link", "set", "edge0", state)
+
+    def verify_clients() -> None:
+        expect(WAN, ECHO_PORT, vpn_egress)
+        expect(WAN, ECHO_PORT, LAN, NS_OTHER)
+        expect(LAN, HOST_PORT, CLIENT)
+        for protocol in ("udp", "tcp"):
+            expect_dns("panel.example.invalid", protocol, LAN)
+
+    for scheduled in (False, True):
+        started = time.monotonic()
+        if scheduled:
+
+            def failed_health() -> None:
+                link("down")
+                assert controller.process is not None
+                controller.process.kill()
+                controller.process.wait(timeout=5)
+                raise GatewayError("Injected link interruption")
+
+            with (
+                patch.object(management, "scheduled_restart_due", return_value=True),
+                patch.object(controller, "health", failed_health),
+            ):
+                management.tick({"command": "tick"})
+        else:
+            link("down")
+            management.tick({"command": "tick"})
+        assert controller.gateway.closed() and controller.verified_stopped()
+        assert management.journal.snapshot()["generation"]
+        link("up")
+        wait_for_switch()
+        expect(WAN, ECHO_PORT, "blocked")
+        expect(WAN, ECHO_PORT, LAN, NS_OTHER)
+        if scheduled:
+            time.sleep(max(0, started + 33 - time.monotonic()))
+        fresh = Management(controller)
+        assert fresh.tick({"command": "tick"})["runtime"] == "ready", fresh.recovery_view(False)
+        incident = fresh.recovery_view(True)
+        assert incident["outcome"] == "RECOVERED"
+        print(
+            f"Link recovery scheduled={scheduled} elapsed={time.monotonic() - started:.1f}s attempts={incident['attempts']} reason={incident['reason']}"
+        )
+        verify_clients()
+
+
 def verify_lan(controller: Controller, state: Object) -> None:
     vpn_egress = "198.51.100.11"
     run(BIN_IP, "-n", NS_LAN, "addr", "add", f"{vpn_egress}/32", "dev", "lo")
@@ -765,6 +826,7 @@ def verify_lan(controller: Controller, state: Object) -> None:
             expect_dns("printer.example.invalid", "tcp", UPSTREAM)
             submit("dns.replace", records={})
             expect_dns("printer.example.invalid", "udp", "203.0.113.10")
+            verify_link_recovery(controller, management, vpn_egress)
             inherited = next(
                 device
                 for device in obj(management.read("devices.list", {}))["items"]
@@ -858,7 +920,17 @@ def verify_lan(controller: Controller, state: Object) -> None:
                     if device["device_id"] == identifier
                 )
                 assert waiting["requested_policy"] == "DIRECT"
-                assert waiting["effective_policy"]["value"] is None
+                # A second address cannot inherit or invalidate the selected pair.
+                assert waiting["direct_ipv4"] == OTHER
+                assert set(waiting["observed_ipv4"]) == {OTHER, ambiguous}
+                assert waiting["effective_policy"]["value"] == "DIRECT"
+                run(BIN_IP, "neigh", "del", OTHER, "dev", "lan0")
+                waiting = next(
+                    device
+                    for device in obj(management.read("devices.list", {}))["items"]
+                    if device["device_id"] == identifier
+                )
+                assert waiting["effective_policy"]["value"] != "DIRECT"
                 assert waiting["effective_policy_reason_code"] == "DEVICE_BINDING_UNVERIFIED"
             finally:
                 run(BIN_IP, "neigh", "del", ambiguous, "dev", "lan0")
@@ -946,7 +1018,7 @@ def dhcp_client(interface: str, hostname: str = "") -> None:
     mac = json.loads(run(BIN_IP, "-j", "link", "show", "dev", interface))[0]["address"]
     name = hostname.encode("ascii")
     name_option = bytes([12, len(name)]) + name if name else b""
-    transaction = 0x7BD40511
+    transaction = int.from_bytes(os.urandom(4), "big")
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as packet:
         packet.bind((interface, 0x0800))
         packet.settimeout(8)
@@ -1321,7 +1393,7 @@ def verify_dhcpv4(controller: Controller, fixture: str, gateway_state: Object) -
         nonlocal process
         if args[-1] != runtime.DHCPV4:
             return original(*args, check=check)
-        if args[0] == "enable":
+        if args[0] in ("enable", "start"):
             state.check()
             process = subprocess.Popen(
                 (fixture, "--keep-in-foreground", f"--conf-file={state.config}")
@@ -1351,6 +1423,7 @@ def verify_dhcpv4(controller: Controller, fixture: str, gateway_state: Object) -
             "ActiveState": b"active" if pid else b"inactive",
             "MainPID": str(pid).encode(),
             "ControlGroup": group,
+            "UnitFileState": b"enabled" if state.intent.exists() else b"disabled",
             "ExecMainStatus": b"0",
         }
         return b"\n".join(
@@ -1474,6 +1547,20 @@ def verify_dhcpv4(controller: Controller, fixture: str, gateway_state: Object) -
                     )
                 dhcp_pid = update_runtime.gateway_health(controller)[2]
                 leases = state.active_leases(state.enrollment())[0]
+                run(BIN_IP, "-n", NS_LAN, "link", "set", "edge0", "down")
+                management.tick({"command": "tick"})
+                assert controller.gateway.closed()
+                run(BIN_IP, "-n", NS_LAN, "link", "set", "edge0", "up")
+                assert Management(controller).tick({"command": "tick"})["runtime"] == "ready"
+                assert update_runtime.gateway_health(controller)[2] == dhcp_pid
+                assert state.active_leases(state.enrollment())[0] == leases
+                wait_for_switch()
+                expect_dns("panel.example.invalid", "udp", LAN, result["dns"], NS_OTHER)
+                renewed = json.loads(run(*scoped("dhcp-client", "other0", ns=NS_OTHER)))
+                assert renewed == result
+                fresh_lease = json.loads(run(*scoped("dhcp-client", "client0", ns=NS_CLIENT)))
+                assert fresh_lease["dns"] == LAN and fresh_lease["router"] == LAN
+                leases = state.active_leases(state.enrollment())[0]
                 network_operation("runtime.pause", confirm=True)
                 expect_dns("panel.example.invalid", "udp", LAN, result["dns"], NS_OTHER)
                 assert update_runtime.gateway_health(controller)[2] == dhcp_pid
@@ -1483,6 +1570,16 @@ def verify_dhcpv4(controller: Controller, fixture: str, gateway_state: Object) -
                 if source_mirror:
                     verify_inventory_upgrade(controller, gateway_state, Path(source_mirror))
                 verify_live_app_switch(controller, state)
+                # A dead DHCP process must recover independently of a healthy Xray.
+                before = update_runtime.gateway_health(controller)
+                control("stop", runtime.DHCPV4)
+                assert not state.active() and state.intent.is_file()
+                recovered = Management(controller)
+                assert recovered.tick({"command": "tick"})["runtime"] == "ready"
+                after = update_runtime.gateway_health(controller)
+                assert after[:2] == before[:2] and after[2] not in {b"0", before[2]}
+                assert recovered.incident("DHCP").data["outcome"] == "RECOVERED"
+                assert json.loads(run(*scoped("dhcp-client", "other0", ns=NS_OTHER))) == result
                 change("DISABLE")
             finally:
                 network_operation("runtime.stop")
@@ -1523,6 +1620,8 @@ def verify(binary: Path, *, lan_only: bool = False) -> None:
             if op == "commit":
                 state.update(load_state(path / "agent.json"))
             return result
+        if op == "tick":
+            return {"prepared": False, "result": {"refreshed": None}}
         if op in {"prepared", "expire"}:
             return {"prepared": False, "result": {}}
         if op in {"start", "stop"}:

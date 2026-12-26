@@ -14,21 +14,30 @@ from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
 from . import dhcpv4, local_dns, netplan_host
-from .gateway import LanEnrollment, forwarding, nft_inventory, set_elements, verified_table
+from .gateway import (
+    LanEnrollment,
+    LinkUnavailable,
+    forwarding,
+    nft_inventory,
+    set_elements,
+    verified_table,
+)
 from .gateway import command as network_command
 from .management_journal import APIError, Journal, generation, json_value, timestamp
 from .management_schema import WRITES, params_for, unavailable
-from .management_worker import HostMeasurements, routing_summary
+from .management_worker import HostMeasurements, Recovery, routing_summary
 from .model import GatewayError, Object, atomic, canonical, digest, obj
 from .operations import POLICY
 from .runtime import (
     CONFIG_LIMIT,
     CORE,
     DHCPV4,
+    LAN_FORWARDING,
     SCHEDULE_GRACE_SECONDS,
     DailySchedule,
     NativeLockBusy,
     Runtime,
+    RuntimeUnavailable,
     XrayConfigRejected,
     configured_lan_dns,
     locked,
@@ -180,12 +189,163 @@ class Controller:
     def __init__(self, runtime: Runtime, journal: Journal | None = None) -> None:
         self.runtime = runtime
         self.journal = journal or Journal(runtime.path / "management")
+        self.tick_handled = False
+        self.boot = "local"
+        with suppress(OSError):
+            self.boot = netplan_host.boot_id()
+        if journal is None or self.journal.path.is_file():
+            with self.journal.transaction() as db:
+                db.execute(
+                    "CREATE TABLE IF NOT EXISTS service_recovery (component TEXT PRIMARY KEY, data BLOB NOT NULL)"
+                )
         self.routing_provenance = runtime.path / "routing-provenance.json"
         self.measurements = HostMeasurements(runtime.path)
         self.monitor_lock = Lock()
         self.monitor_cache: tuple[float, Object] | None = None
         self.probe_lock = Lock()
         self.probes: OrderedDict[str, Object] = OrderedDict()
+
+    def incident(self, component: str = "XRAY") -> Recovery:
+        return Recovery(
+            self.journal, component, now=time.time(), mono=time.monotonic(), boot=self.boot
+        )
+
+    def recovery_view(self, ready: bool) -> Object:
+        main = self.incident().view(ready)
+        service = dhcpv4.DHCP(self.runtime)
+        active = False
+        if service.intent.is_file():
+            with suppress(GatewayError, OSError):
+                active = service.active()
+        main["dhcp"] = self.incident("DHCP").view(active)
+        enabled = False
+        with suppress(GatewayError, OSError):
+            _, lan = self.runtime.gateway.read()
+            enabled = isinstance(lan, LanEnrollment) and forwarding(lan.interface)
+        main["forwarding"] = self.incident("FORWARDING").view(enabled)
+        main["pause_requested"] = self.runtime.vpn_paused()
+        main.update(self.runtime.controller_health())
+        return main
+
+    def supervise_forwarding(self) -> None:
+        # ExecStart takes this same lock. Request only the enabled Kvazar unit,
+        # then verify the scoped kernel setting on the next tick.
+        incident = self.incident("FORWARDING")
+        try:
+            _, lan = self.runtime.gateway.read()
+            if not isinstance(lan, LanEnrollment) or forwarding(lan.interface):
+                incident.resolved()
+                return
+            self.runtime.gateway.check_environment()
+            if verified_table(nft_inventory(), lan) is None:
+                raise GatewayError("Missing forwarding guard")
+            state = self.runtime.unit_properties(LAN_FORWARDING, "UnitFileState", "ActiveState")
+            if state[b"UnitFileState"] != b"enabled" or state[b"ActiveState"] == b"active":
+                incident.fault("FORWARDING_UNVERIFIED", "NEEDS_OPERATOR")
+            elif state[b"ActiveState"] in {b"inactive", b"failed"} and incident.allowed():
+                incident.claim("FORWARDING_INACTIVE")
+                self.runtime.control("start", "--no-block", LAN_FORWARDING)
+                incident.fault("FORWARDING_INACTIVE")
+        except LinkUnavailable as error:
+            incident.fault(str(error), "WAIT_NETWORK")
+        except (GatewayError, OSError):
+            incident.fault("FORWARDING_UNVERIFIED", "NEEDS_OPERATOR")
+
+    def supervise_dhcp(self) -> None:
+        service = dhcpv4.DHCP(self.runtime)
+        incident = self.incident("DHCP")
+        if not service.intent.exists(follow_symlinks=False):
+            incident.resolved()
+            return
+        try:
+            if service.active():
+                service.wait_for_listener()
+                incident.resolved()
+                return
+            if service.conflict.exists(follow_symlinks=False):
+                incident.fault("DHCP_CONFLICT", "NEEDS_OPERATOR")
+                return
+            if (
+                self.runtime.unit_properties(DHCPV4, "UnitFileState")[b"UnitFileState"]
+                != b"enabled"
+            ):
+                incident.fault("DHCP_DISABLED", "NEEDS_OPERATOR")
+                return
+            settings = service.intent_settings()
+            enrollment = service.enrollment()
+            service.require_lan_dns(settings, enrollment)
+            if not incident.allowed():
+                return
+            # The registered unit runs the full conflict check in ExecStartPre.
+            # The refresh sandbox must never acquire raw packet capabilities.
+            incident.claim("DHCP_INACTIVE")
+            self.runtime.control("start", DHCPV4)
+            service.wait_for_listener()
+            incident.resolved()
+        except (LinkUnavailable, dhcpv4.LANResolverUnavailable):
+            incident.fault("DHCP_WAIT_NETWORK", "WAIT_NETWORK")
+        except (OSError, GatewayError, ValueError, TypeError):
+            if service.conflict.exists(follow_symlinks=False):
+                incident.fault("DHCP_CONFLICT", "NEEDS_OPERATOR")
+            elif incident.data.get("phase") == "VERIFYING":
+                incident.fault("DHCP_START_FAILED")
+            else:
+                incident.fault("DHCP_UNVERIFIED", "NEEDS_OPERATOR")
+
+    def skip_elapsed_slots(self) -> None:
+        daily = self.daily_schedule()
+        if daily is not None:
+            now = time.time()
+            with suppress(ZoneInfoNotFoundError):
+                due = max(
+                    (slot for slot in daily[0].slots(now) if daily[1] < slot <= now), default=None
+                )
+                if due is not None:
+                    with self.journal.transaction() as db:
+                        db.execute(
+                            "UPDATE proxy_calendar SET consumed_at=max(consumed_at,?) WHERE id=1",
+                            (due,),
+                        )
+
+    def defer(
+        self, incident: Recovery, reason: str, *, network: bool = False, limited: bool = False
+    ) -> str:
+        self.tick_handled = True
+        self.skip_elapsed_slots()
+        try:
+            if not self.runtime.verified_stopped() or not self.runtime.gateway.closed():
+                self.runtime.management_stop()
+            if not self.runtime.verified_stopped() or not self.runtime.gateway.closed():
+                raise GatewayError("Closure not verified")
+        except (OSError, GatewayError):
+            self.cleanup()
+            self.incident().fault("GUARD_UNVERIFIED", "NEEDS_OPERATOR")
+            return "unverified"
+        if not limited:
+            incident.fault(reason, "WAIT_NETWORK" if network else "BACKOFF")
+        return "stopped"
+
+    def tick(self, request: Object) -> Object:
+        self.tick_handled = False
+        self.runtime.mark_tick()
+        self.runtime.require_units_for_mutation()
+        maintenance = netplan_host.Preparation(self.runtime).read()["state"] in netplan_host.PENDING
+        artifact = self.runtime.recover_artifact()
+        result: Object = {"refreshed": None}
+        if artifact or maintenance:
+            if not artifact:
+                self.reconcile(automatic=True, maintenance=True)
+            result["runtime"] = "maintenance"
+        else:
+            outcome = self.reconcile(automatic=True)
+            if not self.tick_handled:
+                result = obj(self.mutate(request))
+                outcome = "stopped" if self.tick_handled else self.reconcile(scheduled=True)
+            result["runtime"] = outcome
+            self.supervise_forwarding()
+            self.supervise_dhcp()
+        self.runtime.mark_tick(completed=True)
+        return result
 
     def worker(self, request: Object) -> Any:
         return worker(request)
@@ -363,6 +523,7 @@ class Controller:
         warnings = ["GUARD_UNVERIFIED"] if protection == "UNVERIFIED" else []
         if meta["recovery"]:
             warnings.append("RECOVERY_REQUIRED")
+        recovery = self.recovery_view(ready)
         requested = json_value(transition["params"])["target"]["mode"] if transition else mode
         return {
             "revision": revision or self.revision(snapshot),
@@ -375,6 +536,7 @@ class Controller:
             },
             "selection": selected,
             "requested_running": committed is not None,
+            "recovery": observed(recovery, now),
             "runtime": observed(runtime_state, now),
             "protection": observed(protection, now),
             "vpn_paused": observed(
@@ -387,7 +549,9 @@ class Controller:
             "observed_endpoint_ids": observed(None, now),
             "health": {
                 "agent": "DEGRADED" if degraded else "READY",
-                "refresh": "UNKNOWN",
+                "refresh": "UNKNOWN"
+                if recovery["controller"] == "RUNNING"
+                else recovery["controller"],
             },
             "traffic": observed(None, now),
             "device_count": observed(
@@ -535,6 +699,7 @@ class Controller:
         with self.journal.transaction() as db:
             db.execute("UPDATE meta SET generation=NULL,recovery=1 WHERE id=1")
             db.execute("DELETE FROM subscription_reload")
+            db.execute("DELETE FROM service_recovery WHERE component='XRAY'")
         try:
             self.runtime.management_stop()
         except (GatewayError, OSError):
@@ -608,12 +773,15 @@ class Controller:
 
         try:
             boundary("VALIDATE")
+            self.runtime.gateway.check_environment()
             try:
                 origins: list[Object] = []
                 candidate = self.approved(provenance=origins)
                 if candidate is None:
                     raise APIError("VALIDATION_FAILED")
                 self.runtime.validate(candidate)
+            except LinkUnavailable:
+                raise
             except GatewayError:
                 raise APIError("VALIDATION_FAILED") from None
             if not (previous == generation(candidate) and self.ready() and not restarting):
@@ -628,6 +796,7 @@ class Controller:
             with self.journal.transaction() as db:
                 self.journal.check_launch(db, job=job)
                 db.execute("UPDATE meta SET generation=?,recovery=0 WHERE id=1", (committed,))
+                db.execute("DELETE FROM service_recovery WHERE component='XRAY'")
                 self.journal.finish(db, job, revision, result=receipt)
         except (APIError, GatewayError, OSError) as exc:
             error = exc if isinstance(exc, APIError) else APIError("APPLY_FAILED")
@@ -635,15 +804,15 @@ class Controller:
                 fenced = self.journal.meta(db)["fence"] != entry["fence"]
             if fenced:
                 error = APIError("SUPERSEDED")
-            restored = (
-                not fenced
-                and restarting
-                and previous is not None
-                and backup is not None
-                and generation(backup) == previous
-                and self.restore(backup, boundary)
+            if not fenced and previous and isinstance(exc, LinkUnavailable):
+                clean = self.defer(self.incident(), str(exc), network=True) == "stopped"
+                self.finish_error(
+                    entry, error if clean else APIError("RECOVERY_REQUIRED"), unknown=not clean
+                )
+                return
+            restored, clean = self.restore_committed(
+                previous if not fenced and restarting else None, backup, boundary
             )
-            clean = restored or self.cleanup()
             self.finish_error(
                 entry,
                 error if clean else APIError("RECOVERY_REQUIRED"),
@@ -703,6 +872,7 @@ class Controller:
             with self.journal.transaction() as db:
                 self.journal.check_launch(db, job=entry["id"])
                 db.execute("UPDATE meta SET generation=?,recovery=0 WHERE id=1", (committed,))
+                db.execute("DELETE FROM service_recovery WHERE component='XRAY'")
                 self.journal.finish(db, entry["id"], revision, result=result)
         except (OSError, GatewayError, APIError) as error:
             if not self.cleanup():
@@ -711,8 +881,28 @@ class Controller:
                 raise
             raise APIError("APPLY_FAILED", reason_code="PAUSE_SWITCH_FAILED") from None
 
-    def restore(self, candidate: bytes, boundary: Callable[[str], None]) -> bool:
+    def restore_committed(
+        self, previous: str | None, candidate: bytes | None, boundary: Callable[[str], None]
+    ) -> tuple[bool, bool]:
+        if previous and candidate is not None and generation(candidate) == previous:
+            try:
+                if self.restore(candidate, boundary, report_transient=True):
+                    return True, True
+            except (LinkUnavailable, RuntimeUnavailable) as error:
+                safe = (
+                    self.defer(
+                        self.incident(), str(error), network=isinstance(error, LinkUnavailable)
+                    )
+                    == "stopped"
+                )
+                return False, safe
+        return False, self.cleanup()
+
+    def restore(
+        self, candidate: bytes, boundary: Callable[[str], None], *, report_transient: bool = False
+    ) -> bool:
         try:
+            self.runtime.gateway.check_environment()
             if self.approved() != candidate:
                 return False
             boundary("RESTORE")
@@ -722,6 +912,10 @@ class Controller:
                 self.runtime.gateway.mode() != "GATEWAY"
                 or self.runtime.gateway.protection(True) == "intercepting"
             )
+        except (LinkUnavailable, RuntimeUnavailable):
+            if report_transient:
+                raise
+            return False
         except (APIError, GatewayError, OSError):
             return False
 
@@ -769,13 +963,9 @@ class Controller:
             previous = self.journal.snapshot()["generation"]
             candidate = self.runtime.verified_bytes()
             deadline = time.monotonic() + 180
-            restored = (
-                bool(previous)
-                and candidate is not None
-                and generation(candidate) == previous
-                and self.restore(candidate, lambda phase: self.boundary(entry, deadline, phase))
+            restored, clean = self.restore_committed(
+                previous, candidate, lambda phase: self.boundary(entry, deadline, phase)
             )
-            clean = restored or self.cleanup()
             fenced = entry["fence"] != self.journal.snapshot()["fence"]
             code = (
                 ("SUPERSEDED" if fenced else "START_INTERRUPTED") if clean else "RECOVERY_REQUIRED"
@@ -896,7 +1086,14 @@ class Controller:
                 return
         self.finish_error(entry, APIError("OUTCOME_UNKNOWN"), unknown=True)
 
-    def reconcile(self, *, preserve_intent: bool = False, scheduled: bool = False) -> str:
+    def reconcile(
+        self,
+        *,
+        preserve_intent: bool = False,
+        scheduled: bool = False,
+        automatic: bool = False,
+        maintenance: bool = False,
+    ) -> str:
         meta = self.journal.snapshot()
         if meta["recovery"]:
             return "stopped" if self.cleanup() else "unverified"
@@ -923,54 +1120,148 @@ class Controller:
                     raise APIError("SUPERSEDED")
                 db.execute("UPDATE meta SET controller_phase=? WHERE id=1", (phase,))
 
-        def stop_failed_activation() -> str:
+        automatic = scheduled or automatic
+        incident = self.incident()
+
+        def stop_failed_activation(reason: str = "APPROVAL_FAILED") -> str:
             if preserve_intent:
-                # The artifact transaction will restore the previous bundle and retry the
-                # same approved generation. Keep its run and pause intent through rollback.
                 self.runtime.management_stop()
                 return "stopped" if self.runtime.verified_stopped() else "unverified"
-            self.stop()
-            return "stopped"
+            clean = self.cleanup()
+            if automatic:
+                self.tick_handled = True
+                self.incident().fault(reason, "NEEDS_OPERATOR")
+            return "stopped" if clean else "unverified"
 
         try:
             self.runtime.gateway.check_environment()
             origins: list[Object] = []
             candidate = self.approved(provenance=origins)
+        except LinkUnavailable as error:
+            if automatic:
+                return self.defer(incident, str(error), network=True)
+            return stop_failed_activation("HOST_UNAVAILABLE")
         except (GatewayError, OSError):
-            return (
-                stop_failed_activation()
-                if preserve_intent
-                else ("stopped" if self.cleanup() else "unverified")
-            )
+            return stop_failed_activation("PREFLIGHT_REJECTED")
         if candidate is None or generation(candidate) != expected:
             return stop_failed_activation()
-        if (
-            self.runtime.current_bytes() == candidate == self.runtime.verified_bytes()
-            and self.ready()
-            and (
-                self.runtime.gateway.mode() != "GATEWAY"
-                or self.runtime.gateway.protection(True) == "intercepting"
-            )
-        ):
-            if (
-                scheduled
-                and pending_reload is None
-                and not self.runtime.vpn_paused()
-                and self.scheduled_restart_due()
-            ):
-                if self.restore(candidate, boundary):
-                    return "restarted"
-                if self.restore(candidate, boundary):
-                    return "restart-recovered"
-                return stop_failed_activation()
+
+        matches = self.runtime.current_bytes() == candidate == self.runtime.verified_bytes()
+        ready = matches and self.ready()
+        intercepted = (
+            self.runtime.gateway.mode() != "GATEWAY"
+            or self.runtime.gateway.protection(ready) == "intercepting"
+        )
+        dns_failed = False
+        retry_probe = incident.data.get("outcome") == "PENDING" and incident.data.get("reason") in {
+            "LAN_DNS_UNREADY",
+            "LISTENER_UNREADY",
+        }
+        if automatic and not scheduled and ready and (intercepted or retry_probe):
+            try:
+                dns_failed = not self.runtime.check_lan_dns(candidate)
+            except (GatewayError, OSError):
+                return stop_failed_activation("GUARD_UNVERIFIED")
+            ready = not dns_failed
+            if ready and not intercepted and retry_probe and not maintenance:
+                try:
+                    if not self.runtime.gateway.closed() or self.approved() != candidate:
+                        return stop_failed_activation()
+                    boundary("OPEN_ADMISSION")
+                    self.runtime.gateway.open()
+                    boundary("VERIFY_RESTORE")
+                    intercepted = self.runtime.gateway.protection(self.ready()) == "intercepting"
+                except LinkUnavailable as error:
+                    return self.defer(incident, str(error), network=True)
+                except APIError:
+                    self.runtime.management_stop()
+                    raise
+                except (GatewayError, OSError):
+                    return stop_failed_activation("GUARD_UNVERIFIED")
+        healthy = ready and intercepted
+        if maintenance:
+            self.skip_elapsed_slots()
+            if not healthy:
+                return self.defer(incident, "MAINTENANCE", network=True)
+            return "ready"
+        preventive = (
+            healthy
+            and scheduled
+            and pending_reload is None
+            and not self.runtime.vpn_paused()
+            and self.scheduled_restart_due()
+        )
+        if healthy and not preventive:
             self.record_routing(candidate, origins)
-        elif not self.restore(candidate, boundary):
-            return stop_failed_activation()
+            incident.resolved()
+        elif not automatic:
+            if not self.restore(candidate, boundary):
+                return stop_failed_activation()
+        else:
+            self.tick_handled = True
+            if not healthy:
+                self.skip_elapsed_slots()
+            if not incident.allowed():
+                if not healthy:
+                    return self.defer(incident, incident.data["reason"], limited=True)
+                return "ready"
+            reason = "SCHEDULED_RESTART" if preventive else "XRAY_INACTIVE"
+            if matches and not ready and self.runtime.active_service():
+                reason = "LAN_DNS_UNREADY" if dns_failed else "LISTENER_UNREADY"
+                if not retry_probe and incident.data.get("phase") != "VERIFYING":
+                    try:
+                        self.runtime.gateway.close()
+                        if not self.runtime.gateway.closed():
+                            raise GatewayError("Closure not verified")
+                    except (OSError, GatewayError):
+                        return stop_failed_activation("GUARD_UNVERIFIED")
+                    incident.fault(reason)
+                    return "stopped"
+            elif ready and not intercepted:
+                reason = "INTERCEPTION_LOST"
+            elif pending_reload is not None:
+                reason = "SUBSCRIPTION_RELOAD"
+            boundary("RECOVERY_VALIDATE")
+            try:
+                self.runtime.gateway.check_environment()
+                if self.approved() != candidate:
+                    return stop_failed_activation()
+                boundary("RECOVERY_START")
+                incident.claim(reason)
+                self.activate(candidate, boundary)
+                boundary("VERIFY_RESTORE")
+                if not self.ready() or (
+                    self.runtime.gateway.mode() == "GATEWAY"
+                    and self.runtime.gateway.protection(True) != "intercepting"
+                ):
+                    raise RuntimeUnavailable("READINESS_FAILED")
+            except LinkUnavailable as error:
+                return self.defer(incident, str(error), network=True)
+            except RuntimeUnavailable as error:
+                return self.defer(incident, str(error))
+            except APIError:
+                self.runtime.management_stop()
+                raise
+            except (GatewayError, OSError):
+                return stop_failed_activation("ACTIVATION_REJECTED")
+            self.incident().resolved()
+            if preventive:
+                return "restarted"
         if pending_reload is not None:
             with self.journal.transaction() as db:
                 if fence != self.journal.check_launch(db):
                     raise APIError("SUPERSEDED")
                 db.execute("UPDATE meta SET generation=? WHERE id=1", (expected,))
+                if incident.data:
+                    # Carry the bounded budget across a committed subscription reload.
+                    saved = db.execute(
+                        "SELECT data FROM service_recovery WHERE component='XRAY'"
+                    ).fetchone()
+                    if saved:
+                        db.execute(
+                            "UPDATE service_recovery SET data=? WHERE component='XRAY'",
+                            (canonical({**json_value(saved["data"]), "generation": expected}),),
+                        )
                 db.execute("DELETE FROM subscription_reload")
         return "ready"
 
@@ -1064,7 +1355,9 @@ class Controller:
                         db.execute("DELETE FROM proxy_calendar")
                     else:
                         db.execute(
-                            "INSERT OR REPLACE INTO proxy_calendar VALUES (1, ?, ?, ?)",
+                            """INSERT INTO proxy_calendar VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                            timezone=excluded.timezone,times=excluded.times,consumed_at=excluded.consumed_at
+                            WHERE timezone!=excluded.timezone OR times!=excluded.times""",
                             (daily["timezone"], canonical(daily["times"]), int(time.time())),
                         )
                     self.journal.finish(db, entry["id"], revision, result=settings)
@@ -1429,7 +1722,9 @@ class Controller:
             params["expected_revision"],
             {"change": change},
         )
-        public = {key: change[key] for key in ("kind", "action", "values") if key in change}
+        public = {
+            key: change[key] for key in ("kind", "action", "values", "provider") if key in change
+        }
         return {
             "plan_id": plan_id,
             "change": public,
@@ -1714,6 +2009,12 @@ class Controller:
             if previous:
                 try:
                     candidate = self.approved(staged=True)
+                except LinkUnavailable as error:
+                    if request["command"] != "tick":
+                        raise
+                    self.defer(self.incident(), str(error), network=True)
+                    self.worker({"command": "discard"})
+                    return {"refreshed": None}
                 except GatewayError:
                     candidate = None
                 if candidate is None or candidate != self.runtime.verified_bytes():
@@ -1722,6 +2023,8 @@ class Controller:
                         identity = self.prepare_subscription_reload(candidate)
                     else:
                         self.stop()
+                        if request["command"] == "tick":
+                            self.incident().fault("APPROVAL_FAILED", "NEEDS_OPERATOR")
             if entry is not None and project is not None:
                 result = project(result)
                 identity = self.commit_id(staged=True)
@@ -1845,9 +2148,12 @@ class Controller:
         with self.monitor_lock:
             tick = time.monotonic()
             if self.monitor_cache is None or tick - self.monitor_cache[0] >= 15:
+                recovery = self.runtime.controller_health()
                 services = {
                     "agent": "READY",
-                    "refresh": "UNKNOWN",
+                    "refresh": "UNKNOWN"
+                    if recovery["controller"] == "RUNNING"
+                    else recovery["controller"],
                     "xray": self.service_observation(self.runtime.xray_unit(), now),
                     "dhcpv4": self.service_observation(DHCPV4, now),
                 }
@@ -1924,12 +2230,16 @@ class Controller:
                 }
             )
             address_rows, upstream = interfaces()
+            host_path = netplan_host.Preparation(self.runtime).host_path(
+                enrollment if isinstance(enrollment, LanEnrollment) else None
+            )
             return {
                 "revision": revision,
                 "enrollment": client,
                 "interfaces": observed(address_rows, now),
                 "upstream": observed(upstream, now),
-                "dns_resolvers": observed(None, now),
+                "host_path": observed(host_path, now),
+                "dns_resolvers": observed(host_path["dns"] if host_path else None, now),
                 "warning_codes": ["IPV4_ONLY"] if enrollment else [],
                 **(
                     {

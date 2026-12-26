@@ -28,7 +28,10 @@ test('Network edits local DNS records and protects the managed panel name', asyn
   await printer.getByRole('button', { name: 'Delete' }).click()
   const confirmDeletion = dns.getByRole('button', { name: 'Confirm deletion' })
   await expect(confirmDeletion).toBeEnabled()
+  const deletion = page.waitForResponse(response =>
+    response.request().method() === 'PUT' && response.url().includes('/dns'))
   await confirmDeletion.press('Enter')
+  expect((await deletion).status()).toBe(202)
   await expect(printer).toHaveCount(0)
   await expect(managed).toBeVisible()
 })

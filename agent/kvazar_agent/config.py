@@ -217,6 +217,10 @@ def allowed_address(
     return public_unicast(address) and not any(address in network for network in protected)
 
 
+class ResolverUnavailable(GatewayError):
+    """Retryable name service failure, distinct from an inadmissible answer."""
+
+
 def checked_addresses(
     host: str, resolve: Resolver, protected: tuple[Network, ...] = ()
 ) -> list[str]:
@@ -229,6 +233,12 @@ def checked_addresses(
             raise GatewayError("Invalid VPN hostname") from None
         try:
             addresses = [ipaddress.ip_address(value) for value in resolve(host)]
+        except socket.gaierror as error:
+            if error.errno == socket.EAI_AGAIN:
+                raise ResolverUnavailable("Host resolver unavailable") from None
+            raise GatewayError("VPN hostname could not be resolved") from None
+        except TimeoutError:
+            raise ResolverUnavailable("Host resolver unavailable") from None
         except (OSError, ValueError):
             raise GatewayError("VPN hostname could not be resolved") from None
     if not addresses or any(not allowed_address(address, protected) for address in addresses):

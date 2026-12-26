@@ -2,6 +2,8 @@ import ipaddress
 import re
 import stat
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -26,6 +28,10 @@ MARK = "0x40000000"
 DIRECT_MARK = "0x20000000"
 NFT = "/usr/sbin/nft"
 IP = "/usr/sbin/ip"
+
+
+class LinkUnavailable(GatewayError):
+    """An expected link prerequisite is temporarily absent."""
 
 
 def command(*args: str, payload: str | None = None) -> bytes:
@@ -203,6 +209,14 @@ def lan_interface(interface: str, upstream: str) -> tuple[str, str]:
         == lan
     ]
     defaults = rows(IP, "-j", "-4", "route", "show", "default")
+    if not defaults:
+        raise LinkUnavailable("NO_ROUTE")
+    if (
+        len(defaults) == 1
+        and (defaults[0].get("dev"), defaults[0].get("gateway")) == (interface, upstream)
+        and "linkdown" in defaults[0].get("flags", [])
+    ):
+        raise LinkUnavailable("NO_CARRIER")
     if (
         len(matches) != 1
         or len(defaults) != 1
@@ -251,23 +265,35 @@ def interface_lan(interface: str, client: str, mac: str) -> str:
         client_ip = ipaddress.IPv4Address(client)
     except ValueError:
         raise GatewayError("Invalid GATEWAY client IPv4 address") from None
-    links = rows(IP, "-j", "address", "show", "dev", interface)
+    try:
+        links = rows(IP, "-j", "address", "show", "dev", interface)
+    except GatewayError:
+        if not any(row.get("ifname") == interface for row in rows(IP, "-j", "link", "show")):
+            raise LinkUnavailable("NO_CARRIER") from None
+        raise
+    if not links:
+        raise LinkUnavailable("NO_CARRIER")
     if len(links) != 1:
         raise GatewayError("GATEWAY requires one active Ethernet interface")
     link = links[0]
     if (
         link.get("link_type") != "ether"
-        or "UP" not in link.get("flags", [])
         or link.get("master")
         or link.get("xdp")
         or link.get("address", "").lower() == mac
     ):
         raise GatewayError("GATEWAY requires an unbridged Ethernet ingress and a separate client")
+    if not {"UP", "LOWER_UP"} <= set(link.get("flags", [])) or "NO-CARRIER" in link.get(
+        "flags", []
+    ):
+        raise LinkUnavailable("NO_CARRIER")
     addresses = [
         ipaddress.IPv4Interface(f"{item['local']}/{item['prefixlen']}")
         for item in link.get("addr_info", [])
         if item.get("family") == "inet" and item.get("scope") == "global"
     ]
+    if not addresses:
+        raise LinkUnavailable("NO_ADDRESS")
     candidates = {item.network for item in addresses if client_ip in item.network}
     if len(candidates) != 1 or any(item.ip == client_ip for item in addresses):
         raise GatewayError("GATEWAY client must be in one directly attached IPv4 subnet")
@@ -318,12 +344,52 @@ def table_fingerprint(inventory: list[Object]) -> str:
     return digest(contents)
 
 
+def probe_rule(enrollment: LanEnrollment) -> Object:
+    # Only loopback traffic from the enrolled address to its own DNS socket.
+    def match(left: Object, right: object) -> Object:
+        return {"match": {"op": "==", "left": left, "right": right}}
+
+    return {
+        "family": "inet",
+        "table": TABLE,
+        "chain": "input_guard",
+        "comment": "kvazar-dns-check-" + enrollment.token,
+        "expr": [
+            match({"meta": {"key": "iifname"}}, "lo"),
+            match({"payload": {"protocol": "ip", "field": "saddr"}}, enrollment.address),
+            match({"payload": {"protocol": "ip", "field": "daddr"}}, enrollment.address),
+            match({"meta": {"key": "l4proto"}}, {"set": ["tcp", "udp"]}),
+            match({"payload": {"protocol": "th", "field": "dport"}}, 53),
+            {"accept": None},
+        ],
+    }
+
+
+def probe_handle(inventory: list[Object], enrollment: GatewayEnrollment) -> int | None:
+    if not isinstance(enrollment, LanEnrollment) or not enrollment.dns_guard:
+        return None
+    rule = probe_rule(enrollment)
+    for entry in inventory:
+        item = entry.get("rule", {})
+        handle = item.get("handle")
+        if type(handle) is int and item == {**rule, "handle": handle}:
+            return handle
+    return None
+
+
 def verified_table(inventory: list[Object], enrollment: GatewayEnrollment) -> Object | None:
     table = owned_table(inventory, enrollment)
     if table is None:
         return None
     if table.get("flags"):
         raise GatewayError("GATEWAY nftables table has unexpected flags")
+    # A probe may overlap a status read or a killed controller. Ignore only
+    # one exact, token-bound, host-local DNS exception, never an arbitrary rule.
+    handle = probe_handle(inventory, enrollment)
+    if handle is not None and isinstance(enrollment, LanEnrollment):
+        probe = {"rule": {**probe_rule(enrollment), "handle": handle}}
+        inventory = inventory.copy()
+        inventory.remove(probe)
     if enrollment.fingerprint != table_fingerprint(inventory):
         raise GatewayError("GATEWAY nftables structure does not match the recorded fingerprint")
     ready = [
@@ -495,6 +561,15 @@ class GatewayNetwork:
     def mode(self) -> str:
         return self.read()[0]
 
+    def closed(self) -> bool:
+        _, enrollment = self.read()
+        if enrollment is None:
+            return True
+        inventory = nft_inventory()
+        return verified_table(inventory, enrollment) is not None and not set_elements(
+            inventory, "ready"
+        )
+
     def protection(self, xray_active: bool) -> str:
         _, enrollment = self.read()
         if enrollment is None:
@@ -503,8 +578,11 @@ class GatewayNetwork:
             inventory = nft_inventory()
             if verified_table(inventory, enrollment) is None:
                 return "unverified"
-            routes = self.verify_environment(enrollment, inventory)
             admitted = set_elements(inventory, "ready") == [ready_value(enrollment)]
+            try:
+                routes = self.verify_environment(enrollment, inventory)
+            except LinkUnavailable:
+                return "unverified" if admitted else "guarded"
             if admitted:
                 if xray_active and routes == (True, True):
                     return "intercepting"
@@ -590,9 +668,35 @@ class GatewayNetwork:
     def save(self, enrollment: GatewayEnrollment) -> None:
         atomic(self.path, canonical({"mode": "GATEWAY", **asdict(enrollment)}))
 
+    def remove_dns_probe(self, enrollment: GatewayEnrollment) -> None:
+        inventory = nft_inventory()
+        if verified_table(inventory, enrollment) is None:
+            raise GatewayError("Missing GATEWAY protection")
+        handle = probe_handle(inventory, enrollment)
+        if handle is not None:
+            command(NFT, "delete", "rule", "inet", TABLE, "input_guard", "handle", str(handle))
+
+    @contextmanager
+    def dns_probe(self, address: str) -> Iterator[None]:
+        _, lan = self.read()
+        if not isinstance(lan, LanEnrollment) or not lan.dns_guard or lan.address != address:
+            raise GatewayError("Unexpected LAN DNS address")
+        self.remove_dns_probe(lan)
+        try:
+            body = canonical({"nftables": [{"insert": {"rule": probe_rule(lan)}}]})
+            command(NFT, "-j", "-f", "-", payload=body.decode("utf-8"))
+            yield
+        finally:
+            self.remove_dns_probe(lan)
+
     def ensure_guard(self, enrollment: GatewayEnrollment) -> list[Object]:
         inventory = nft_inventory()
         if verified_table(inventory, enrollment) is not None:
+            if probe_handle(inventory, enrollment) is not None:
+                self.remove_dns_probe(enrollment)
+                inventory = nft_inventory()
+                if verified_table(inventory, enrollment) is None:
+                    raise GatewayError("GATEWAY protection unavailable")
             return inventory
         command(NFT, "-f", "-", payload=enrollment.rules())
         inventory = nft_inventory()

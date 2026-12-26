@@ -66,22 +66,32 @@ def read_link(interface: str | None = None, *, require_dhcp: bool = False) -> Ob
         len(link) != 1
         or link[0].get("link_type") != "ether"
         or link[0].get("master")
+        or not {"UP", "LOWER_UP"} <= set(link[0].get("flags", []))
+        or "linkdown" in route.get("flags", [])
         or len(addresses) != 1
     ):
         raise GatewayError("Expected one global IPv4 address on a standalone Ethernet interface")
     address = addresses[0]
     dns = checked(RESOLVECTL, "dns", interface).decode("utf-8").strip().partition(": ")[2]
     resolvers = [str(ipaddress.ip_address(value.split("%", 1)[0])) for value in dns.split()]
+    dynamic = route.get("protocol") == "dhcp" or address.get("dynamic") is True
+    index = link[0].get("ifindex")
+    if type(index) is int and index > 0:
+        lease = Path("/run/systemd/netif/leases") / str(index)
+        with suppress(FileNotFoundError):
+            dynamic = (
+                dynamic
+                or f"ADDRESS={address['local']}" in lease.read_text(encoding="utf-8").splitlines()
+            )
     if require_dhcp:
         local = ipaddress.IPv4Interface(f"{address['local']}/{address['prefixlen']}")
         gateway = ipaddress.IPv4Address(route["gateway"])
         if (
-            address.get("dynamic") is not True
+            not dynamic
             or address.get("valid_life_time", 0) <= 0
             or address.get("deprecated")
-            or "LOWER_UP" not in link[0].get("flags", [])
-            or "linkdown" in route.get("flags", [])
             or gateway == local.ip
+            or str(local.ip) in resolvers
             or gateway not in local.network
             or not any(
                 not (server.is_unspecified or server.is_loopback or server.is_multicast)
@@ -95,7 +105,7 @@ def read_link(interface: str | None = None, *, require_dhcp: bool = False) -> Ob
         "prefix": address["prefixlen"],
         "gateway": route["gateway"],
         "dns": resolvers,
-        "dynamic": route.get("protocol") == "dhcp" or address.get("dynamic") is True,
+        "dynamic": dynamic,
     }
 
 
@@ -108,7 +118,15 @@ def check_values(values: Object) -> None:
         gateway,
         address.ip,
     }
-    first, last = map(ipaddress.IPv4Address, (values["pool_start"], values["pool_end"]))
+    managed = "pool_start" in values or "pool_end" in values
+    invalid_pool = False
+    if managed:
+        first, last = map(ipaddress.IPv4Address, (values["pool_start"], values["pool_end"]))
+        invalid_pool = (
+            any(value not in address.network for value in (first, last))
+            or not 0 <= int(last) - int(first) < 4096
+            or any(first <= value <= last for value in forbidden)
+        )
     dns = [ipaddress.IPv4Address(value) for value in values["dns"]]
     if (
         not 8 <= address.network.prefixlen <= 29
@@ -116,9 +134,7 @@ def check_values(values: Object) -> None:
         or address.ip in (address.network.network_address, address.network.broadcast_address)
         or gateway not in address.network
         or gateway in (address.network.network_address, address.network.broadcast_address)
-        or any(value not in address.network for value in (first, last))
-        or not 0 <= int(last) - int(first) < 4096
-        or any(first <= value <= last for value in forbidden)
+        or invalid_pool
         or not 1 <= len(dns) <= 3
         or len(dns) != len(set(dns))
         or any(
@@ -141,7 +157,8 @@ def proposal(current: Object) -> Object:
     )
     start, end = max(itertools.pairwise(excluded), key=lambda pair: pair[1] - pair[0])
     return {
-        **{key: current[key] for key in ("interface", "address", "prefix", "gateway")},
+        **{key: current[key] for key in ("interface", "address", "prefix")},
+        "gateway": current["gateway"] if current["gateway"] != current["address"] else "",
         "dns": [
             value for value in current["dns"] if ":" not in value and value != current["address"]
         ][:3],
@@ -188,9 +205,76 @@ class Preparation:
             Path(path).is_file() for path in (NETPLAN, RESOLVECTL)
         )
 
+    def link(self, interface: str | None) -> Object:
+        current = read_link(interface)
+        network = obj(netplan()["network"])
+        link = obj(obj(network.get("ethernets")).get(current["interface"]))
+        if (
+            link.get("renderer", network.get("renderer", "networkd")) != "networkd"
+            or not self.networkd_active()
+        ):
+            raise GatewayError("Unsupported host network manager")
+        current["dynamic"] = current["dynamic"] or link.get("dhcp4") is True
+        return current
+
+    def host_path(self, enrollment: LanEnrollment | None) -> Object | None:
+        if not self.supported():
+            return None
+        try:
+            current = self.link(enrollment.interface if enrollment else None)
+            state = self.read()
+            reasons = []
+            if current["dynamic"]:
+                reasons.append("HOST_USES_DHCP")
+            if current["gateway"] == current["address"]:
+                reasons.append("SELF_GATEWAY")
+            if current["address"] in current["dns"]:
+                reasons.append("SELF_DNS")
+            if not any(":" not in v for v in current["dns"]):
+                reasons.append("HOST_DNS_UNVERIFIED")
+            if state["state"] in PENDING:
+                reasons.append("HOST_PREPARATION_PENDING")
+            if state["state"] == "COMMITTED":
+                self.verify(state)
+            elif not current["dynamic"]:
+                # Require an explicit persistent configuration matching live IPv4.
+                link = netplan()["network"]["ethernets"][current["interface"]]
+                if (
+                    f"{current['address']}/{current['prefix']}" not in link.get("addresses", [])
+                    or not any(
+                        r.get("to") in {"default", "0.0.0.0/0"}
+                        and r.get("via") == current["gateway"]
+                        for r in link.get("routes", [])
+                    )
+                    or [v for v in link.get("nameservers", {}).get("addresses", []) if ":" not in v]
+                    != [v for v in current["dns"] if ":" not in v]
+                ):
+                    reasons.append("HOST_CONFIG_UNVERIFIED")
+            if enrollment is None or (
+                current["address"],
+                current["gateway"],
+                current["prefix"],
+            ) != (
+                enrollment.address,
+                enrollment.upstream,
+                ipaddress.IPv4Network(enrollment.lan).prefixlen,
+            ):
+                reasons.append("UPSTREAM_UNVERIFIED")
+            if enrollment is not None and not reasons:
+                self.runtime.gateway.check_environment()
+                check_values({**current, "dns": [v for v in current["dns"] if ":" not in v]})
+            return {
+                **current,
+                "source": "DHCP" if current["dynamic"] else "STATIC" if not reasons else "UNKNOWN",
+                "cutover_allowed": not reasons,
+                "reasons": reasons,
+            }
+        except (OSError, GatewayError, KeyError, ValueError, TypeError):
+            return None
+
     def require_static_for_dhcp(self, interface: str) -> None:
         if self.read()["state"] in PENDING or (
-            self.supported() and read_link(interface)["dynamic"]
+            self.supported() and self.link(interface)["dynamic"]
         ):
             raise dhcpv4.DHCPHostPreparationRequired("Complete host IPv4 preparation first")
 
@@ -212,7 +296,7 @@ class Preparation:
             else:
                 result.update(state="ROLLED_BACK", error=data.get("error"))
         try:
-            current = read_link(interface)
+            current = self.link(interface)
             return {**result, "available": True, "current": current, "proposed": proposal(current)}
         except (GatewayError, OSError, ValueError):
             return {
@@ -236,7 +320,12 @@ class Preparation:
         if dhcp.active() or dhcp.intent.exists(follow_symlinks=False):
             raise GatewayError("Stop Kvazar DHCPv4 before changing the host network")
         check_values(values)
-        current = read_link(values["interface"])
+        current = self.link(values["interface"])
+        if "pool_start" not in values and (
+            current["prefix"] != values["prefix"]
+            or current["gateway"] not in (current["address"], values["gateway"])
+        ):
+            raise GatewayError("Keep the verified upstream and IPv4 prefix")
         _, lan = self.runtime.gateway.read()
         if lan is not None and (
             not isinstance(lan, LanEnrollment)
@@ -360,7 +449,7 @@ class Preparation:
 
     def verify(self, data: Object) -> None:
         values = data["values"]
-        current = read_link(values["interface"])
+        current = self.link(values["interface"])
         if (
             not self.owned_overlay(data)
             or digest(netplan()) != data["merged"]
@@ -474,7 +563,7 @@ class Preparation:
             expected_plan = {key: data[key] for key in ("current", "values", "baseline")}
             if self.plan(data["values"]) != expected_plan:
                 raise GatewayError("Netplan changed after the plan was confirmed")
-            if not Path(dhcpv4.DNSMASQ).is_file():
+            if "pool_start" in data["values"] and not Path(dhcpv4.DNSMASQ).is_file():
                 apt = ("/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get")
                 checked(*apt, "update", timeout=40)
                 checked(

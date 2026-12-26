@@ -385,14 +385,18 @@ def params_for(method: str, value: object) -> Object:
         if value.get("kind") == "DHCPV4_HOST":
             action = choice(value.get("action"), {"PREPARE", "COMMIT", "RESTORE"}, "change.action")
             if action == "PREPARE":
-                fields(value, {"kind", "action", "values"}, set(), "change")
+                fields(value, {"kind", "action", "values"}, {"provider"}, "change")
+                if "provider" in value and value["provider"] != "EXTERNAL":
+                    raise invalid("change.provider", "FORMAT")
+                external = value.get("provider") == "EXTERNAL"
+                pool = set() if external else {"pool_start", "pool_end"}
                 static = fields(
                     value["values"],
-                    {"interface", "address", "prefix", "gateway", "dns", "pool_start", "pool_end"},
+                    {"interface", "address", "prefix", "gateway", "dns"} | pool,
                     set(),
                     "change.values",
                 )
-                for name in ("interface", "address", "gateway", "pool_start", "pool_end"):
+                for name in ("interface", "address", "gateway", *sorted(pool)):
                     string(static[name], f"change.values.{name}", 15)
                 integer(static["prefix"], 8, 29, "change.values.prefix")
                 for address in array(static["dns"], "change.values.dns", 3):

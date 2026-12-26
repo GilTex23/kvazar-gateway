@@ -9,9 +9,117 @@ from pathlib import Path
 from threading import Lock
 
 from .config import BLOCK, DIRECT, PEER, override_match
-from .model import GatewayError, Object, digest, label
+from .management_journal import APIError, Journal, json_value, timestamp
+from .model import GatewayError, Object, canonical, digest, label
 from .registry import catalog
 from .subscription import entitlement_usable, private_label, subscription_label
+
+
+class Recovery:
+    """Bounded incident state. Only the journal's generation can authorize launch."""
+
+    def __init__(
+        self, journal: Journal, component: str, *, boot: str, now: float, mono: float
+    ) -> None:
+        self.journal = journal
+        self.component = component
+        self.now, self.mono, self.boot = now, mono, boot
+        with journal.transaction(write=False) as db:
+            meta = journal.meta(db)
+            record = db.execute(
+                "SELECT data FROM service_recovery WHERE component=?", (component,)
+            ).fetchone()
+        self.fence = meta["fence"]
+        self.generation = meta["generation"]
+        state: Object = json_value(record["data"]) if record else {}
+        if component == "XRAY" and (
+            state.get("fence") != self.fence or state.get("generation") != self.generation
+        ):
+            state = {}
+        self.data = state
+        self.previous = canonical(state)
+        if state and state.get("boot") != boot:
+            # Unknown downtime or a wall-clock jump must not reset a restart budget.
+            state["starts"] = [mono for _ in state.get("starts", [])]
+            state["due"] = mono + state.get("delay", 0)
+            state["boot"] = boot
+
+    def save(self) -> None:
+        self.data.update(fence=self.fence, generation=self.generation, boot=self.boot)
+        value = canonical(self.data)
+        if value == self.previous:
+            return
+        with self.journal.transaction() as db:
+            meta = self.journal.meta(db)
+            if self.component == "XRAY" and (
+                self.fence != meta["fence"] or self.generation != meta["generation"]
+            ):
+                raise APIError("SUPERSEDED")
+            db.execute(
+                "INSERT OR REPLACE INTO service_recovery VALUES (?,?)", (self.component, value)
+            )
+        self.previous = value
+
+    def fault(self, reason: str, phase: str = "BACKOFF") -> None:
+        if self.data.get("outcome") != "PENDING":
+            self.data.update(interrupted_at=timestamp(self.now), attempts=0, recovered_at=None)
+        self.data.update(reason=reason, phase=phase, outcome="PENDING")
+        self.save()
+
+    def resolved(self) -> None:
+        if self.data.get("outcome") == "PENDING":
+            self.data.update(
+                phase="READY", outcome="RECOVERED", recovered_at=timestamp(self.now), due=0, delay=0
+            )
+            self.save()
+
+    def allowed(self) -> bool:
+        starts = [t for t in self.data.get("starts", []) if t + 900 > self.mono]
+        if len(starts) >= 5:
+            self.data.update(due=starts[0] + 900, delay=900)
+            self.fault("RETRY_LIMIT", "NEEDS_OPERATOR")
+            return False
+        if self.data and self.previous != canonical(self.data):
+            self.save()
+        return bool(self.mono >= self.data.get("due", 0))
+
+    def claim(self, reason: str) -> None:
+        # Charge before the effect, so a killed process cannot get a free retry.
+        starts = [t for t in self.data.get("starts", []) if t + 900 > self.mono]
+        pending = self.data.get("outcome") == "PENDING"
+        delay = (30, 60, 120, 300)[min(self.data["attempts"] if pending else 0, 3)]
+        self.data.update(starts=starts + [self.mono], due=self.mono + delay, delay=delay)
+        if self.data.get("outcome") != "PENDING":
+            self.data.update(interrupted_at=timestamp(self.now), attempts=0, recovered_at=None)
+        self.data.update(
+            attempts=self.data["attempts"] + 1,
+            reason=self.data.get("reason", reason) if pending else reason,
+            phase="VERIFYING",
+            outcome="PENDING",
+        )
+        self.save()
+
+    def view(self, ready: bool) -> Object:
+        due = self.data.get("due", 0)
+        return {
+            "component": self.component,
+            "phase": self.data.get("phase")
+            if self.data.get("outcome") == "PENDING"
+            else ("READY" if ready else "IDLE"),
+            "reason": self.data.get("reason"),
+            "interrupted_at": self.data.get("interrupted_at"),
+            "attempts": self.data.get("attempts", 0),
+            "next_retry_at": timestamp(self.now + due - self.mono)
+            if due
+            and (
+                self.data.get("phase") == "BACKOFF"
+                or self.data.get("reason") == "RETRY_LIMIT"
+                and self.data.get("outcome") == "PENDING"
+            )
+            else None,
+            "recovered_at": self.data.get("recovered_at"),
+            "outcome": self.data.get("outcome"),
+        }
 
 
 class HostMeasurements:

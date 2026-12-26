@@ -1,12 +1,61 @@
 # Kvazar Gateway 1.0.0 release candidate
 
-Use this checklist for `1.0.0-rc.1`. Record the exact revision and environment
+Prepare `1.0.0-rc.2` on `dev`. Keep the original RC1 evidence below separate
+from RC2 acceptance. Record the exact revision and environment
 for every check. The repository owner controls signing identities, the final
 tag, license and visibility.
 
 The original review evidence was collected with candidate changes applied to
 `18147dc`. The monitoring, GeoAssets and server-control review used the working
 tree based on `5817b41`. Record hosted evidence for the final candidate commit.
+
+## RC2 local evidence
+
+The following checks used the working tree based on `77e4b4c`. They are
+local development evidence. Repeat on the reviewed release commit.
+
+| Environment | Result |
+| --- | --- |
+| Windows, Python 3.14.4 | Ruff lint and format, strict Mypy and targeted recovery and management tests passed. The root-owned observer installation test requires Linux. |
+| Windows, Node 24.15.0, Playwright | Production build and 11 Vitest tests passed. All 14 HTTPS fixture scenarios passed in each of Chrome and WebKit, including overdue checks, retained pause, the external host plan and withheld cutover advice. |
+| Ubuntu 26.04 AMD64 in WSL, Python 3.13.11, Nginx 1.28.3 | All 366 pytest tests passed in a disposable Linux filesystem and isolated network with loopback. Includes synthetic root ownership, injected systemd install and removal, observer clock tests, Netplan confirmation, interruption, permanent leases, self-DNS and restore. |
+| Same WSL, separate mount and network namespaces, Python 3.14, Xray 26.11.9, nftables 1.1.6 and dnsmasq 2.92 | Full Stage 5 scenario passed with two clients, protected and DIRECT egress, UDP/TCP DNS, synthetic LAN management reachability, guarded Stop, boot guard and cleanup. An existing lease and PID survived the link flap. A fresh lease used Kvazar Options 3 and 6. Killing the DHCP process separately led to a new PID and working lease with Xray unchanged. |
+| Same WSL, Python 3.13.11, temporary Git main and native stores | [RC1 upgrade fixture](../tests/integration/rc2_upgrade.py) used unmodified installer modules from the RC1 tag, selected a full SHA, rejected prereleases through stable, checked format digests and unit templates, staged both venvs and verified imports after selection and rollback. UID 1000 replaced the fixture owner. The two observer units passed `systemd-analyze verify` with a temporary executable path. |
+
+A dry run of `scripts/release.py build` on a disposable working-tree
+snapshot produced the RC2 source archive and manifest. The archive included
+both watchdog units, the observer installer, the recovery component and
+offline guide. The snapshot was temporary and unsigned. No tag was created
+in the project repository.
+
+The virtual switch port can take longer to forward than the host takes to
+report carrier. The test waits for both. With injected ticks, ordinary
+loss took 3.4 seconds from injection to verified readiness, one launch,
+`NO_CARRIER`. Loss during a scheduled launch took 33.6 seconds, two
+attempts including the injected failure, `XRAY_START_FAILED`. These short
+faults measure the fixture, including its retry wait. They do not measure
+the production timer or reproduce the physical cause of exit 255.
+The 132 and 126 second cases use an injected clock.
+
+The live-process app switch uses synthetic release selections and substitutes
+systemd and Compose management. The separate RC1 staging test uses a local
+transport and omits the running deployment. Neither proves an installed
+end-to-end production upgrade. The RC1 updater cannot deploy the observer.
+Use the [separate administrator step](offline-recovery.md#independent-timer-observer).
+A dev-only SHA is outside RC1's supported main history.
+
+### Pending for RC2
+
+- [ ] Run CI on the exact candidate, including ARM64. Repeat the real
+  installed RC1 upgrade and rollback with systemd, Compose, live synthetic
+  Xray and DHCP. Check observer installation, missed ticks and removal.
+- [ ] Test a stopped timer, hung check and Docker outage with real systemd.
+  Measure retry timing, CPU and memory on isolated ARM64 with 1 GiB.
+- [ ] Exercise the external permanent reservation, renewal, reboot and
+  timed rollback with real Armbian Netplan and networkd. Verify host DNS
+  and upstream separately from client DNS, management and egress.
+- [ ] Obtain explicit authorization before any live network trial. Keep
+  signing, tagging and publication separate from local preparation.
 
 ## CI
 

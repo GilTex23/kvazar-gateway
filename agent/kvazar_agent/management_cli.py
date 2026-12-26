@@ -39,6 +39,9 @@ def dispatch_managed(
             state = Journal(runtime.path / "management", initialize=False).snapshot()
             if state["initialized"]:
                 obj(result)["running_requested"] = state["generation"] is not None
+                obj(result)["recovery"] = Controller(runtime).recovery_view(
+                    bool(obj(result).get("xray_active"))
+                )
         return result
     if command == "register":
         return legacy(runtime, request)
@@ -94,12 +97,7 @@ def dispatch_managed(
         while (entry := controller.journal.work()) is not None:
             controller.execute(entry)
         if command == "tick":
-            runtime.require_units_for_mutation()
-            runtime.recover_artifact()
-            controller.reconcile()
-            result = obj(controller.mutate(request))
-            result["runtime"] = controller.reconcile(scheduled=True)
-            return result
+            return controller.tick(request)
         if command == "unregister":
             controller.stop()
         if command == "gateway" and request.get("action") == "enable":

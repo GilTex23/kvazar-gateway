@@ -56,9 +56,24 @@ verified LAN DNS on the enrolled address if the list contains that address.
 If the listener is unavailable, the operation returns
 `CAPABILITY_UNAVAILABLE` with `DHCPV4_LAN_DNS_UNAVAILABLE`. The start path
 checks again before serving leases. For an already enabled service,
-systemd retries this temporary failure after boot and repeats the existing
-DHCP conflict checks. The saved resolver list stays intact, and dnsmasq
+the native controller waits for DNS and requests the enabled unit under
+its retry budget. The registered service repeats its conflict checks.
+A competing server blocks automatic attempts until operator correction. The saved resolver list stays intact, and dnsmasq
 continues to serve DHCP only.
+
+### Host independence before external DHCP cutover
+
+`network.get` and `GET /api/v1/network` add an observed `host_path`
+with `interface`, `address`, `prefix`, `gateway`, `dns`, `dynamic`, `source`
+(`DHCP`, `STATIC` or `UNKNOWN`), `cutover_allowed` and `reasons`.
+The envelope supplies observation time. Host resolvers are separate from
+the DNS offered to clients. Unknown evidence blocks guidance. Check for
+`HOST_USES_DHCP`, `SELF_GATEWAY`, `SELF_DNS`, `HOST_DNS_UNVERIFIED`,
+`HOST_CONFIG_UNVERIFIED`, `HOST_PREPARATION_PENDING` and `UPSTREAM_UNVERIFIED`.
+A reservation with a permanent lifetime is still dynamic when networkd,
+Netplan or the route reports DHCP. Require matching persistent and live
+host settings, verified forwarding and interception and inactive managed
+DHCP before showing Option 3. Option 6 also requires the LAN resolver.
 
 ### Guided Armbian host preparation
 
@@ -80,9 +95,15 @@ type HostValues = {interface: string; address: string; prefix: number;
   gateway: string; dns: string[]; pool_start: string; pool_end: string}
 type HostChange = {kind: 'DHCPV4_HOST'} & (
   {action: 'PREPARE'; values: HostValues} |
+  {action: 'PREPARE'; provider: 'EXTERNAL'; values: Omit<HostValues, 'pool_start' | 'pool_end'>} |
   {action: 'COMMIT'} |
   {action: 'RESTORE'; router_dhcp_restored: true})
 ```
+
+External preparation preserves the management address and prefix, checks
+the upstream and independent host DNS, and skips installation and activation
+of dnsmasq. Restore the original router and DNS options and verify a client
+lease before acknowledging restore. Reject self-references on DHCP readback.
 
 Preparing a plan checks the live interface and merged Netplan configuration
 without installing packages, writing files or changing services. Applying

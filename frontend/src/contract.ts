@@ -15,7 +15,18 @@ export type Observed<T> =
   | { state: 'UNOBSERVED' | 'UNSUPPORTED'; value: null; observed_at: null }
 export type Traffic = { rx_bytes: string; tx_bytes: string; rx_bps: number | null; tx_bps: number | null;
   scope: 'INTERFACE' | 'XRAY' | 'GATEWAY_GUARD'; reset_at: string | null }
+export type Incident = {
+  component: 'XRAY' | 'DHCP' | 'FORWARDING'
+  phase: 'IDLE' | 'WAIT_NETWORK' | 'BACKOFF' | 'VERIFYING' | 'READY' | 'NEEDS_OPERATOR'
+  reason: string | null; attempts: number; interrupted_at: string | null; next_retry_at: string | null
+  recovered_at: string | null; outcome: 'PENDING' | 'RECOVERED' | null
+}
+export type RecoveryStatus = Incident & {
+  dhcp: Incident; forwarding?: Incident; pause_requested: boolean; controller: 'UNKNOWN' | 'RUNNING' | 'READY' | 'DEGRADED'
+  last_completion: string | null; panel_service: string; observer: string
+}
 export type Status = {
+  recovery?: Observed<RecoveryStatus>
   revision: string; observed_at: string; registered: boolean
   host: { mode: HostMode; effective_mode: HostMode | null; phase: 'VERIFIED' | 'TRANSITIONING' | 'DEGRADED' }
   selection: Selection; requested_running: boolean
@@ -118,7 +129,7 @@ export type ModeTarget = { target: 'TEST' } | { target: 'DIRECT'; upstream_resto
   | { target: 'GATEWAY'; enrollment: Enrollment } | { target: 'GATEWAY'; lan_gateway: LanTarget }
 export type ModePlan = { plan_id: string; target: ModeTarget; expected_revision: string; expires_at: string; warning_codes: string[] }
 export type ModeReceipt = { effective_mode: HostMode | null; protection: Status['protection']; client_route_action: 'NONE' | 'RESTORE_UPSTREAM' }
-export type Network = { revision: string; enrollment: Enrollment | null; lan_gateway?: LanGateway;
+export type Network = { host_path?: Observed<HostIpv4 & { source: 'STATIC' | 'DHCP' | 'UNKNOWN'; cutover_allowed: boolean; reasons: string[] }>; revision: string; enrollment: Enrollment | null; lan_gateway?: LanGateway;
   interfaces: Observed<{ name: string; up: boolean; cidrs: string[] }[]>;
   upstream: Observed<{ interface: string; address: string }>; dns_resolvers: Observed<string[]>; warning_codes: string[] }
 export type DhcpSettings = { interface: string; start: string; end: string; dns: string[];
@@ -127,11 +138,12 @@ export type DhcpChange = { kind: 'DHCPV4' } & ({ action: 'CONFIGURE'; settings: 
   { action: 'ENABLE'; router_dhcp_disabled: true } | { action: 'DISABLE' })
 type HostIpv4 = { interface: string; address: string; prefix: number; gateway: string; dns: string[] }
 export type HostPreparationValues = HostIpv4 & { pool_start: string; pool_end: string }
-export type HostPreparationChange = { kind: 'DHCPV4_HOST' } & ({ action: 'PREPARE'; values: HostPreparationValues } |
+export type HostPreparationChange = { kind: 'DHCPV4_HOST' } & ({ action: 'PREPARE'; provider?: undefined; values: HostPreparationValues } |
+  { action: 'PREPARE'; provider: 'EXTERNAL'; values: HostIpv4 } |
   { action: 'COMMIT' } | { action: 'RESTORE'; router_dhcp_restored: true })
 export type HostPreparation = {
   available: boolean; state: 'IDLE' | 'QUEUED' | 'APPLYING' | 'AWAITING_CONFIRMATION' | 'COMMITTED' | 'ROLLING_BACK' | 'VERIFYING_RECOVERY' | 'ROLLED_BACK' | 'FAILED';
-  current?: HostIpv4 & { dynamic: boolean }; proposed?: HostPreparationValues; values: HostPreparationValues | null;
+  current?: HostIpv4 & { dynamic: boolean }; proposed?: HostPreparationValues; values: HostPreparationValues | HostIpv4 | null;
   expires_at: number | null; error: string | null
 }
 export type DhcpStatus = { revision: string; enabled: boolean; active: boolean; package_available: boolean;

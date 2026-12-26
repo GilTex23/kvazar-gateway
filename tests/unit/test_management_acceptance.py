@@ -82,6 +82,15 @@ class FixtureGateway:
             return "intercepting" if ready else "unverified"
         return "guarded"
 
+    def open(self) -> None:
+        self.admitted = True
+
+    def closed(self) -> bool:
+        return not self.admitted
+
+    def close(self) -> None:
+        self.admitted = False
+
     def check_environment(self) -> None:
         pass
 
@@ -122,6 +131,9 @@ class Host(Runtime):
     def verified_stopped(self) -> bool:
         return not self.unverified and not self.process and not self.active.exists()
 
+    def active_service(self) -> bool:
+        return self.process
+
     def ready_now(self) -> bool:
         return self.process and not self.unverified
 
@@ -139,7 +151,7 @@ class Host(Runtime):
             self.resume_at_launch()
         if self.fail == "health":
             self.fail = None
-            raise GatewayError("Private readiness failure")
+            raise runtime.RuntimeUnavailable("READINESS_FAILED")
         if approved() != data:
             raise GatewayError("Private approval failure")
         boundary("OPEN_ADMISSION")
@@ -362,6 +374,16 @@ def test_scheduled_refresh_only_reloads_a_new_approved_configuration(
         assert scenario.host.process
         assert len(scenario.host.launches) == (2 if reply_kind == "changed" else 1)
         assert (scenario.host.current_bytes() != previous) is (reply_kind == "changed")
+    if reply_kind == "failed":
+        assert scenario.journal.snapshot()["generation"] == generation(previous)
+        later = time.monotonic() + 31
+        monkeypatch.setattr(
+            management, "time", SimpleNamespace(time=time.time, monotonic=lambda: later)
+        )
+        assert scheduled_refresh()["runtime"] == "ready"
+        assert scenario.host.current_bytes() != previous
+        assert scenario.incident().data["outcome"] == "RECOVERED"
+        assert len(scenario.host.launches) == 3
     assert scenario.journal.snapshot()["generation"] == generation(scenario.host.current_bytes())
 
 

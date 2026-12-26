@@ -25,9 +25,9 @@ upgrade from RC1 with its installed update controller, including rollback.
 The stable channel skips prerelease tags. Test candidate selection by full
 commit in the supported history on a disposable installation.
 
-These are proposed delivery priorities within Stage 8. Existing release
-gates still apply. Agree on the [open design questions](adr/0017-rc1-follow-up.md)
-and API contracts before implementing UI changes.
+The P0 architecture and API have operator approval. Existing release gates
+still apply. Review the [remaining P1 decisions](adr/0017-rc1-follow-up.md)
+before implementing those features.
 
 | Priority | Target | Work |
 | --- | --- | --- |
@@ -37,6 +37,14 @@ and API contracts before implementing UI changes.
 
 ### P0 unattended recovery
 
+The [RC2 audit](rc2-p0-audit.md) and [ADR 0017](adr/0017-rc1-follow-up.md)
+describe the accepted P0 work. The working tree on `dev` preserves prior
+run and pause requests through temporary link loss, bounds service retries,
+and verifies local DNS before opening admission. It includes a separately
+installed observer, external DHCP host preparation and the
+[offline procedure](offline-recovery.md). See the [RC2 local evidence](release-candidate.md#rc2-local-evidence)
+for results, environments and remaining gates. No live trial was performed.
+
 On Orange Pi Zero 3 (1 GiB, Armbian Trixie ARM64), the operator reported
 working LAN GATEWAY and managed DHCP. Read-only inspection of RC1 logs on
 2026-12-25 showed two carrier losses lasting 132 and 126 seconds. The
@@ -45,6 +53,16 @@ and guard verification failed. The link returned at 04:02 and Xray next
 started at 08:12 after a panel request. No extra operator Stop was recorded.
 The cause of the link losses and the exact Xray error remain unknown.
 This is incident evidence. Recovery acceptance remains open.
+
+Local baseline at `77e4b4c` on Windows with Python 3.14.4 reproduced lost
+intent in temporary SQLite fixtures after an environment failure and after
+two failed scheduled launches. Synthetic link rows also exposed missing
+carrier and self-DNS checks. The full local pytest run had 244 passes,
+88 skips and three installer diagnostics failures at the Python 3.13
+version check. On Ubuntu 26.04 AMD64 in WSL as UID 1000 with Python
+3.14.4 and pytest 9.2.0, all 108 management acceptance, Netplan host,
+DHCPv4 and managed update tests passed. These checks cover the baseline.
+The linked RC2 evidence supersedes these baseline results for local verification.
 
 1. Reproduce both incidents with injected events, then isolated Linux
    namespaces. Start with `management.py` scheduled recovery and the stop
@@ -145,7 +163,12 @@ bindings. A lease alone does not establish current reachability.
   DNS, DHCP, IPv6 bypass, backup freshness and stable update readiness.
   Explain when no stable tag has been published yet.
 
-## Stage 8 planned work for external DHCP
+## Stage 8 external DHCP verification
+
+RC2 adds host-path observations and an external-only plan using the existing
+Netplan watchdog. Permanent DHCP, self-reference and restore were tested
+with injected Netplan and networkd operations. Real renewal, cold boot
+and console recovery on an isolated Armbian LAN remain open.
 
 The operator reported that an Orange Pi Zero 3 running Armbian Trixie
 ARM64 and Kvazar v1.0.0-rc.1 received its own IPv4 as the default gateway

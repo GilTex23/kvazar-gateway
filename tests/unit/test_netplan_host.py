@@ -159,6 +159,7 @@ def test_link_readback_uses_ethernet_metadata_and_keeps_ipv6_dns(
         return [
             {
                 "link_type": "ether",
+                "flags": ["UP", "LOWER_UP"],
                 "addr_info": [
                     {"family": "inet6", "scope": "global", "local": "2001:db8::2", "prefixlen": 64},
                     {"family": "inet", "scope": "global", "local": "192.0.2.2", "prefixlen": 24},
@@ -178,7 +179,7 @@ def test_link_readback_uses_ethernet_metadata_and_keeps_ipv6_dns(
     }
 
 
-@pytest.mark.parametrize("missing", ["lease", "route", "carrier", "dns", None])
+@pytest.mark.parametrize("missing", ["lease", "route", "carrier", "dns", "self_dns", None])
 def test_recovery_requires_live_lease_route_and_dns(
     monkeypatch: pytest.MonkeyPatch, missing: str | None
 ) -> None:
@@ -206,7 +207,13 @@ def test_recovery_requires_live_lease_route_and_dns(
     monkeypatch.setattr(
         host,
         "checked",
-        lambda *_: b"Link 2 (end0):\n" if missing == "dns" else b"Link 2 (end0): 192.0.2.53\n",
+        lambda *_: (
+            b"Link 2 (end0):\n"
+            if missing == "dns"
+            else b"Link 2 (end0): 192.0.2.2\n"
+            if missing == "self_dns"
+            else b"Link 2 (end0): 192.0.2.53\n"
+        ),
     )
     if missing:
         with pytest.raises(GatewayError):
@@ -245,6 +252,37 @@ def test_explicit_commit_preserves_ipv6_and_survives_reboot(trial: Any) -> None:
     trial.prep.service(boot=True)
     assert trial.overlay.exists()
     assert trial.prep.read()["state"] == "COMMITTED"
+
+
+def test_external_host_only_permanent_lease_and_cutover(
+    trial: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trial.values = {k: v for k, v in trial.values.items() if not k.startswith("pool_")}
+    trial.signals.link["dynamic"] = False
+    lan = LanEnrollment("end0", "192.0.2.2", "192.0.2.1", "192.0.2.0/24", "a" * 32, None, {})
+    monkeypatch.setattr(trial.prep.runtime.gateway, "read", lambda: ("GATEWAY", lan))
+    monkeypatch.setattr(trial.prep.runtime.gateway, "check_environment", lambda: None)
+    assert trial.prep.host_path(lan)["reasons"] == ["HOST_USES_DHCP"]
+    trial.signals.link["gateway"] = trial.signals.link["address"]
+    trial.signals.link["dns"] = ["192.0.2.2"]
+    assert trial.prep.host_path(lan)["reasons"] == [
+        "HOST_USES_DHCP",
+        "SELF_GATEWAY",
+        "SELF_DNS",
+        "UPSTREAM_UNVERIFIED",
+    ]
+    trial.signals.link.update(gateway="192.0.2.1", dns=["192.0.2.53", "2001:db8:1::53"])
+    apply_candidate(trial)
+    assert not trial.prep.host_path(lan)["cutover_allowed"]
+    assert not trial.installed.exists() and not trial.signals.serving
+    trial.prep.confirm(COMMIT)
+    trial.signals.boot = "after"
+    trial.prep.service(boot=True)
+    assert trial.prep.host_path(lan)["cutover_allowed"]
+    trial.prep.restore(RESTORE)
+    trial.prep.service()
+    assert trial.prep.read()["state"] == "ROLLED_BACK"
+    assert not trial.prep.host_path(lan)["cutover_allowed"]
 
 
 def test_failed_readback_rolls_back(trial: Any) -> None:

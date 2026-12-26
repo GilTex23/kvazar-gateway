@@ -86,6 +86,10 @@ def main(work: Path, assets: Path) -> None:
                 lambda address: address in ipaddress.ip_network("198.51.100.0/24"),
             )
         )
+        stack.enter_context(patch.object(management.dhcpv4.DHCP, "active", return_value=False))
+        stack.enter_context(
+            patch.object(management.netplan_host.Preparation, "supported", return_value=False)
+        )
         scenario = Scenario(host)
         measurements = scenario.measurements
         stack.enter_context(patch.object(measurements, "default_interface", lambda: "lan0"))
@@ -149,6 +153,21 @@ def main(work: Path, assets: Path) -> None:
         def commands() -> None:
             for line in sys.stdin:
                 match line.strip():
+                    case "link-down":
+                        scenario.incident().fault("NO_CARRIER", "WAIT_NETWORK")
+                        host.pause_intent.write_bytes(b"paused\n")
+                        stack.enter_context(
+                            patch.object(
+                                host,
+                                "controller_health",
+                                return_value={
+                                    "controller": "DEGRADED",
+                                    "observer": "OVERDUE",
+                                    "last_completion": None,
+                                    "panel_service": "ACTIVE",
+                                },
+                            )
+                        )
                     case "hold-next-start":
                         release_start.clear()
                         hold_start.set()

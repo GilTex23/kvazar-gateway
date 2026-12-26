@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { isId, isRecord, type Enrollment, type HostMode, type LanTarget, type ModePlan, type ModeTarget, type Network as NetworkSummary } from './contract'
 import { useCommand, useControl, useResource } from './control'
 import { DhcpLeases, DhcpSetup, useDhcpStatus } from './dhcp'
+import { DhcpHost } from './dhcp-host'
 import { Icon } from './icons'
 import { useLabels, useLocale } from './locale'
 import { LocalDns } from './local-dns'
@@ -45,7 +46,8 @@ export function Network() {
   const lan = data?.lan_gateway
   const kvazarServing = !!(lan?.dhcpv4_configured || dhcp.data?.enabled || dhcp.data?.active)
   const hostPreparation = dhcp.data?.host_preparation
-  const dhcpChoice = chosenDhcp ?? (kvazarServing || (hostPreparation && hostPreparation.state !== 'IDLE') ? 'KVAZAR' : 'EXTERNAL')
+  const externalPlan = hostPreparation?.values && !('pool_start' in hostPreparation.values)
+  const dhcpChoice = chosenDhcp ?? (kvazarServing || (hostPreparation && hostPreparation.state !== 'IDLE' && !externalPlan) ? 'KVAZAR' : 'EXTERNAL')
   const mode = status?.host.effective_mode
   const currentNetwork = ready && network.fresh && data?.revision === status?.revision
   const forwardingVerified = !!(currentNetwork && lan?.forwarding.state === 'AVAILABLE' && lan.forwarding.value === 'ENABLED')
@@ -71,6 +73,9 @@ export function Network() {
     {apply.operation && ['FAILED', 'UNKNOWN'].includes(apply.operation.state) && <RecoveryLink/>}</>
   const observedDhcp = dhcp.data
   const currentDhcp = ready && dhcp.fresh && observedDhcp?.revision === status?.revision
+  const hostPath = currentNetwork && data?.host_path?.state === 'AVAILABLE' ? data.host_path.value : null
+  const canAdvertise = currentDhcp && !kvazarServing && interceptionVerified && hostPath?.cutover_allowed === true &&
+    hostPath.source === 'STATIC' && hostPath.address === lan?.gateway_ipv4 && hostPath.gateway === lan?.upstream_ipv4
   const dhcpState = observedDhcp?.active ? t('Kvazar is assigning addresses', 'Kvazar выдаёт адреса')
     : observedDhcp?.enabled ? t('Kvazar DHCP is stopped', 'DHCP Kvazar остановлен')
       : observedDhcp ? t('Kvazar DHCP is off', 'DHCP Kvazar выключен') : label('UNOBSERVED')
@@ -139,7 +144,7 @@ export function Network() {
         <li>{t('Try two clients with the current DHCP service still running. Verify VPN egress, DIRECT, DNS and IPv6.', 'Проверьте два устройства при работающем DHCP. Проверьте выход через VPN и DIRECT, DNS и IPv6.')}</li>
         <li>{dhcpChoice === 'EXTERNAL' ? kvazarServing
           ? t('Stop Kvazar DHCPv4 before restoring the external DHCP server.', 'Остановите DHCPv4 Kvazar перед восстановлением внешнего DHCP-сервера.')
-          : t('Keep the existing DHCP service. Update Option 3, Option 6, then renew and verify a test lease.', 'Оставьте текущий DHCP-сервер. Измените Option 3, Option 6, затем обновите и проверьте тестовую аренду.')
+          : t('Keep the existing DHCP service and verify independent routing and DNS on the host.', 'Оставьте действующий DHCP-сервер и проверьте независимость маршрута и DNS хоста.')
           : t('Save the Kvazar configuration. Disable router DHCPv4, check for conflicts and confirm activation.', 'Сохраните конфигурацию Kvazar. Отключите DHCPv4 на роутере, проверьте конфликты и подтвердите включение.')}</li>
       </ol>
     </Card>
@@ -161,12 +166,19 @@ export function Network() {
       </Card>}
     </div></details>
     {data && <Warnings codes={data.warning_codes}/>}
-    {lan && dhcpChoice === 'EXTERNAL' && <Card title={t('External DHCP / test clients', 'Внешний DHCP и тестовые устройства')}>
-      <dl className="grid">
+    {dhcpChoice === 'EXTERNAL' && <Card title={t('External DHCP / test clients', 'Внешний DHCP и тестовые устройства')}>
+      {dhcp.error && <ErrorNotice error={dhcp.error.safe} retry={dhcp.retry}/>}
+      {hostPath?.reasons.includes('SELF_GATEWAY') || hostPath?.reasons.includes('SELF_DNS') ?
+        <p className="notice warn">{t('The host points to itself. Restore the original router and DNS settings on the DHCP server before renewing the host lease.', 'Хост указывает на себя. Перед продлением аренды хоста верните исходные адреса шлюза и DNS на DHCP-сервере.')}</p> : null}
+      {!canAdvertise && !kvazarServing && <p role="status" className="notice warn">{t('Keep client DHCP settings unchanged until the host has a verified static address, upstream router, independent DNS and working interception.', 'Не меняйте DHCP клиентов, пока не проверены статический адрес хоста, вышестоящий роутер, независимый DNS и перехват трафика.')}</p>}
+      {hostPreparation?.available === false && <p>{t('Automatic setup requires Armbian with Netplan and networkd.', 'Автоматическая настройка требует Armbian с Netplan и networkd.')}</p>}
+      {dhcp.data && !kvazarServing && <DhcpHost key="external" data={dhcp.data} fresh={dhcp.fresh} retry={dhcp.retry} external/>}
+      {lan && canAdvertise && <dl className="grid">
         <Fact label={t('DHCP Option 3 · IPv4 gateway', 'DHCP Option 3 · шлюз IPv4')}><code>{lan.gateway_ipv4}</code></Fact>
         <Fact label={t('Router address for rollback', 'Адрес роутера для отката')}><code>{lan.upstream_ipv4}</code></Fact>
       </dl>
-      {kvazarServing ? <p className="notice warn">{t('Stop the Kvazar DHCP service in the rollback section below before enabling router DHCP.', 'Остановите DHCP Kvazar в разделе отката ниже перед включением DHCP на роутере.')}</p> : <ol className="steps">
+      }
+      {kvazarServing ? <p className="notice warn">{t('Stop the Kvazar DHCP service in the rollback section below before enabling router DHCP.', 'Остановите DHCP Kvazar в разделе отката ниже перед включением DHCP на роутере.')}</p> : lan && canAdvertise && <ol className="steps">
         <li>{t('After the two-client trial passes, save the current router DHCP settings. On the existing DHCP server set Option 3 (Router / Default gateway) to the Kvazar address above. Keep Kvazar DHCPv4 off.', 'После проверки двух устройств сохраните текущие настройки DHCP роутера. На действующем DHCP-сервере укажите адрес Kvazar из поля выше в Option 3 (Router / Default gateway). DHCPv4 Kvazar оставьте выключенным.')}</li>
         <li>{t('Renew the lease on a test client. Check its IPv4 default gateway in network settings, ipconfig on Windows, or ip -4 route show default on Linux. It should match Option 3. Verify internet access from the client.', 'Обновите аренду на тестовом устройстве. Проверьте шлюз IPv4 в настройках сети, через ipconfig в Windows или ip -4 route show default в Linux. Адрес должен совпадать с Option 3. Проверьте доступ в интернет с устройства.')}</li>
         {dnsOption && <li>{t('After verifying DIRECT and VPN DNS on the test client, you can advertise this IPv4 DNS address in DHCP Option 6:', 'После проверки прямого и VPN DNS на тестовом устройстве этот IPv4-адрес DNS можно указать в DHCP Option 6:')} <code>{dnsOption}</code>. {t('Use it as the sole resolver for covered clients.', 'Используйте его как единственный резолвер для охваченных клиентов.')}</li>}
@@ -231,7 +243,7 @@ function LanGatewayForm({ network, reason, onSubmit }: { network: NetworkSummary
   const blocked = reason ?? (!interfaces.some((item) => item.name === chosen) || !ipv4Address(router)
     ? t('Select a LAN interface and the current upstream IPv4 gateway.', 'Выберите LAN-интерфейс и введите текущий адрес IPv4-шлюза.') : undefined)
   return <Card title={t('LAN GATEWAY', 'LAN GATEWAY')}>
-    <p>{t('Keep router DHCP for the first trial. Start with two clients before changing Option 3.', 'Для первой проверки оставьте DHCP на роутере. Проверьте два устройства перед изменением Option 3.')}</p>
+    <p>{t('Keep router DHCP for the first trial with two clients.', 'Для первой проверки с двумя устройствами оставьте DHCP на роутере.')}</p>
     <form className="stack" onSubmit={(event) => { event.preventDefault(); if (!blocked) onSubmit({ interface: chosen, upstream_ipv4: router }) }}>
       <div className="pair">
         <label>{t('LAN interface', 'LAN-интерфейс')}<select value={chosen} onChange={(event) => setName(event.target.value)} required>

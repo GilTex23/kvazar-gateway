@@ -1,9 +1,9 @@
 # 0017. Unattended recovery and device observations after RC1
 
-Status is proposed. The [Stage 8 handoff](../roadmap.md#stage-8-handoff-from-v100-rc1)
-records the field evidence and acceptance work. This proposal keeps the
-existing [maintenance rules](0016-scheduled-proxy-maintenance.md) in force
-until an explicit review.
+The operator approved the P0 recovery architecture and API additions for
+RC2. SMTP and device work below remain proposals. See the [field record](../roadmap.md#stage-8-handoff-from-v100-rc1)
+and [P0 implementation contract](../rc2-p0-audit.md). ADR 0016 continues
+to govern slot selection and subscription checkpoints.
 
 ## Recovery
 
@@ -15,17 +15,44 @@ profile approval and entitlement before starting. Confirm readiness and
 interception before reopening protected traffic. Keep pause semantics intact.
 An explicit Stop cancels pending recovery, including after reboot.
 
-Review which errors are transient, retry timing and when to require
-administrator action. Never retry by silently selecting DIRECT, accepting
-an unverified configuration or replaying a consumed schedule slot. A generic
-systemd restart policy alone cannot enforce the approval checks.
+Treat missing carrier, missing address or route and temporary endpoint
+resolver failures as pending prerequisites. Unknown approval errors,
+revocation, conflicting ownership and unverifiable closure stop automatic
+activation. Retry a confirmed exit or a second local readiness failure
+under the same lock. Close admission on the first failure. Limit each
+service to five starts per rolling 900 seconds, with delays of 30, 60,
+120 and then 300 seconds. Charge before launch and conservatively carry
+the budget across boot. Skip elapsed calendar slots, including during
+recovery. Never silently select DIRECT.
+
+The additive SQLite incident table is independent of launch authority.
+For the RC1 guard fingerprint, a local DNS check temporarily permits only
+loopback traffic from the enrolled address to its own port 53. Verify the
+exact token-bound rule, remove it in cleanup and recognize it after a crash.
+Use a random name under `.invalid` and an unsupported query type so Xray
+answers locally on both transports. No external availability probe drives
+restarts. Confirm the additional nftables work on the 1 GiB target.
+
+## Host path and deployment
+
+External DHCP uses the existing confirmed Netplan transaction without a
+pool or DHCP package installation. Require persistent static IPv4 and live
+readback, independent host DNS and the enrolled upstream before advertising
+router options. A permanent lease alone is insufficient. Leave unsupported
+hosts unchanged. Preserve managed DHCP settings and the independent
+Netplan rollback timer.
 
 ## Watchdog ownership and SMTP delivery
 
-Propose one native owner for recovery decisions. A systemd check may detect
-a stalled controller but must respect the same lock, stop fence and schedule.
-Review readiness thresholds, retry budgets and maintenance suppression.
-Keep the existing Netplan rollback path independent of this controller.
+The native refresh controller owns repair decisions. Its optional independent
+systemd observer uses the same lock and requests only registered refresh
+units. A disabled or masked timer is left to the administrator. The observer
+has its own [reversible installation](../offline-recovery.md#independent-timer-observer)
+because the RC1 updater requires identical managed unit templates. The
+existing DHCP launcher exits UNAVAILABLE while waiting for LAN DNS, giving
+the controller control of retries. A conflict blocks automatic relaunch.
+Observe the web service separately. Neither Docker nor a browser is needed
+for native recovery. No automatic reboot is authorized.
 
 Propose a separate unprivileged delivery worker with a bounded local queue.
 Review service ownership and the typed settings, test and status operations

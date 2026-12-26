@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Kvazar native recovery timer independently
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=kvazar-gateway-watchdog.service
+
+[Install]
+WantedBy=timers.target

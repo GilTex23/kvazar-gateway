@@ -44,6 +44,18 @@ async function awaitStatus(page: Page, expected: Record<string, unknown>) {
   await expect.poll(() => publicStatus(page)).toMatchObject(expected)
 }
 
+test('Overview reports a missed check and preserves pause during link loss', async ({ fixture }) => {
+  const { page } = fixture
+  await fixture.command('link-down')
+  await setup(fixture)
+  await login(fixture)
+  await navigate(page, 'Overview')
+  await expect(name(page, 'Automatic recovery')).toBeVisible()
+  await expect(page.getByText('Ethernet link down', { exact: true })).toBeVisible()
+  await expect(page.getByText('The requested VPN pause is preserved.')).toBeVisible()
+  await expect(page.getByText(/Checks are overdue/)).toBeVisible()
+})
+
 test('Overview saves the Xray schedule and shows its next restart', async ({ fixture }) => {
   const { page } = fixture
   await setup(fixture); await login(fixture)
@@ -196,6 +208,7 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
         { id, availability: 'AVAILABLE', modes: ['TEST', 'GATEWAY', 'DIRECT'], reason_code: null })) ] })
     }
     if (path === '/network') return route.fulfill({ json: { ...baseline.network, revision,
+      host_path: observed({ ...hostValues, source: hostState === 'COMMITTED' ? 'STATIC' : 'DHCP', cutover_allowed: hostState === 'COMMITTED', reasons: [] }),
       ...(mode === 'GATEWAY' ? { lan_gateway: { interface: 'lan0', gateway_ipv4: '192.0.2.2', upstream_ipv4: '192.0.2.1', subnet: '192.0.2.0/24', dhcpv4_configured: enabled, forwarding: observed('ENABLED'), dns_listener: observed(intercepting && lanDnsReady ? { address: '192.0.2.2', port: 53 } : null) } } : {}) } })
     if (path === '/devices') return route.fulfill({ json: { revision, next_cursor: null, items: [{
       device_id: 'fixture-device', name: 'LAN device', hostname, group_id: null, ipv4: bound && !sharedMac ? namedIp : null, mac: namedMac,
@@ -249,7 +262,9 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
       result = { device_id: 'fixture-device', requested_policy: policy }
     } else if (path.endsWith('/plans')) {
       operation = 'network.prepare'
-      if (body.change.action === 'PREPARE') expect(body.change.values).toEqual({ ...hostValues, dns: ['198.51.100.53'] })
+      if (body.change.provider === 'EXTERNAL') {
+        expect(body.change.values).toEqual({ interface: 'lan0', address: '192.0.2.2', prefix: 24, gateway: '192.0.2.1', dns: ['192.0.2.53'] })
+      } else if (body.change.action === 'PREPARE') expect(body.change.values).toEqual({ ...hostValues, dns: ['198.51.100.53'] })
       if (body.change.action === 'RESTORE') expect(body.change.router_dhcp_restored).toBe(true)
       if (body.change.action === 'ENABLE') expect(body.change.router_dhcp_disabled).toBe(true)
       if (body.change.action === 'ENABLE' && conflict) {
@@ -276,9 +291,13 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
   await button(page, 'Review LAN plan').click()
   await page.getByRole('dialog').getByRole('button', { name: 'Apply GATEWAY plan' }).click()
   const external = page.locator('section').filter({ has: name(page, 'External DHCP / test clients') })
-  await expect(external.getByText('DHCP Option 3 · IPv4 gateway')).toBeVisible()
-  await expect(external.getByText('192.0.2.2', { exact: true })).toBeVisible()
-  await expect(external.getByText('192.0.2.1', { exact: true })).toBeVisible()
+  await expect(external.getByText('DHCP Option 3 · IPv4 gateway')).toBeHidden()
+  await expect(external.getByLabel('Proposed pool start')).toHaveCount(0)
+  await expect(external.getByLabel('Host DNS IPv4, comma separated')).toBeVisible()
+  await button(page, 'Check host IPv4 plan').click()
+  await expect(page.getByRole('dialog').getByText(/Kvazar DHCP stays off/)).toBeVisible()
+  await expect(page.getByRole('dialog').getByText(/Proposed DHCP pool/)).toBeHidden()
+  await page.keyboard.press('Escape')
   await expect(external.getByText(/DHCP Option 6/)).toBeHidden()
   await navigate(page, 'Devices')
   await expect(name(page, hostname)).toBeVisible()
@@ -309,7 +328,7 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
   intercepting = true
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await navigate(page, 'Network')
-  await expect(external.getByText(/DHCP Option 6/)).toBeVisible()
+  await expect(external.getByText(/DHCP Option 6/)).toBeHidden()
   await page.getByLabel('DHCPv4 provider').selectOption('KVAZAR')
   await page.getByLabel('Host DNS IPv4, comma separated').fill('198.51.100.53')
   await button(page, 'Check host IPv4 plan').click()
@@ -322,6 +341,10 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
   await button(page, 'Review and keep verified IPv4').click()
   await confirmHost()
   await expect(page.getByText('Static IPv4 confirmed')).toBeVisible()
+  await page.getByLabel('DHCPv4 provider').selectOption('EXTERNAL')
+  await expect(external.getByText('DHCP Option 3 · IPv4 gateway')).toBeVisible()
+  await expect(external.getByText(/DHCP Option 6/)).toBeVisible()
+  await page.getByLabel('DHCPv4 provider').selectOption('KVAZAR')
   await page.getByLabel('Pool start').fill('192.0.2.30')
   await page.getByLabel('Pool end').fill('192.0.2.45')
   await page.getByLabel('DNS IPv4, comma separated').fill('192.0.2.2')
@@ -395,7 +418,7 @@ test('LAN wizard, device policy and DHCP cutover review', async ({ fixture }) =>
   await expect(page.getByText('Restore DHCP on the router, renew clients, and verify their upstream gateway.')).toBeVisible()
   expect(enabled).toBe(false)
   await expect(button(page, 'Review restoration of host DHCP')).toBeDisabled()
-  await page.getByRole('checkbox', { name: 'Router DHCPv4 is restored and a test lease works.' }).check()
+  await page.getByRole('checkbox', { name: 'Router DHCPv4 and the original router and DNS options are restored. A test lease works.' }).check()
   await button(page, 'Review restoration of host DHCP').click()
   await confirmHost()
   await expect(page.getByText('Netplan configuration restored. Waiting for the DHCPv4 lease, route and link DNS.')).toBeVisible()

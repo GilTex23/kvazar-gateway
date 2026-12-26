@@ -1,0 +1,21 @@
+[Unit]
+Description=Observe Kvazar native recovery controller
+ConditionPathExists=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python
+
+[Service]
+Type=oneshot
+ExecCondition=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -IBc "from kvazar_agent.runtime import Runtime; raise SystemExit(0 if hasattr(Runtime, 'watch_controller') else 1)"
+ExecStart=/opt/kvazar-gateway-runtime/app/selection/current/venv/bin/python -I -B -m kvazar_agent _watchdog
+UMask=0077
+TimeoutStartSec=30s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/run
+RestrictAddressFamilies=AF_UNIX

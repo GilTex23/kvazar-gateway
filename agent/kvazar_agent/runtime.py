@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 from .config import LAN_DNS, LAN_DNS_PORT, PORTS
 from .gateway import PORT as TRANSPARENT_PORT
-from .gateway import GatewayNetwork, LanEnrollment, command
+from .gateway import GatewayNetwork, LanEnrollment, LinkUnavailable, command
 from .model import GatewayError, Object, atomic, canonical, obj, strict_json, sync_directory
 
 ROOT = Path("/opt/kvazar-gateway-runtime")
@@ -133,6 +133,10 @@ def configured_lan_dns(data: bytes | None) -> str | None:
     )
 
 
+class RuntimeUnavailable(GatewayError):
+    """Retryable failure after launching a validated candidate."""
+
+
 class NativeLockBusy(GatewayError):
     """Another native mutation is advancing."""
 
@@ -224,6 +228,8 @@ def worker(request: Object) -> object:
         raise GatewayError("Native worker failed")
     result = obj(strict_json(completed.stdout.decode("utf-8")))
     if completed.returncode:
+        if result.get("reason") == "HOST_DNS_UNAVAILABLE":
+            raise LinkUnavailable("HOST_DNS_UNAVAILABLE")
         raise GatewayError(str(result.get("error", "Native worker failed"))[:768])
     response = result.get("result")
     if routing_plan and isinstance(response, dict):
@@ -248,6 +254,84 @@ class Runtime:
         self.pause_intent = path / "vpn-paused"
         self.pending = path / "artifact-pending.json"
         self.gateway = GatewayNetwork(path)
+
+    @property
+    def heartbeat(self) -> Path:
+        return (Path("/run") if self.path == DATA else self.path) / "kvazar-gateway-recovery.json"
+
+    def read_heartbeat(self) -> Object:
+        try:
+            return obj(strict_json(self.heartbeat.read_text(encoding="utf-8")))
+        except (OSError, ValueError, GatewayError):
+            return {}
+
+    def mark_tick(self, *, completed: bool = False) -> None:
+        data = self.read_heartbeat()
+        if completed:
+            data.update(finished=time.monotonic(), last_completion=datetime.now(UTC).isoformat())
+            try:
+                data["panel_service"] = (
+                    "ACTIVE"
+                    if self.unit_properties("kvazar-gateway-web.service", "ActiveState")[
+                        b"ActiveState"
+                    ]
+                    == b"active"
+                    else "INACTIVE"
+                )
+            except (OSError, GatewayError):
+                data["panel_service"] = "UNKNOWN"
+        else:
+            data.update(started=time.monotonic())
+        atomic(self.heartbeat, canonical(data))
+
+    def controller_health(self) -> Object:
+        data = self.read_heartbeat()
+        now = time.monotonic()
+        running = data.get("started", 0) > data.get("finished", 0)
+        state = "UNKNOWN"
+        if running:
+            state = "DEGRADED" if now - data["started"] > 180 else "RUNNING"
+        elif "finished" in data:
+            state = "DEGRADED" if now - data["finished"] > 90 else "READY"
+        return {
+            "controller": state,
+            "last_completion": data.get("last_completion"),
+            "panel_service": data.get("panel_service", "UNKNOWN"),
+            "observer": data.get("observer")
+            if now - data.get("observed", -1000) < 150
+            else "UNKNOWN",
+        }
+
+    def watch_controller(self) -> None:
+        # Called only by the independent observer with the native lock held.
+        from .netplan_host import PENDING, Preparation
+
+        if (
+            not self.registered()
+            or self.pending.exists()
+            or Preparation(self).read()["state"] in PENDING
+        ):
+            return
+        self.units_safe()
+        data = self.read_heartbeat()
+        now = time.monotonic()
+        timer = self.unit_properties(TIMER, "ActiveState", "UnitFileState")
+        service = self.unit_properties(REFRESH, "ActiveState")[b"ActiveState"]
+        state = "READY"
+        if timer[b"UnitFileState"] != b"enabled":
+            state = "DISABLED"
+        elif service in {b"active", b"activating", b"deactivating"}:
+            state = "STALLED" if self.controller_health()["controller"] == "DEGRADED" else "RUNNING"
+        elif timer[b"ActiveState"] != b"active" or now - data.get("finished", 0) > 90:
+            state = "OVERDUE"
+            if now - data.get("wake", -300) >= 300:
+                data["wake"] = now
+                atomic(self.heartbeat, canonical(data))
+                self.control(
+                    "start", "--no-block", TIMER if timer[b"ActiveState"] != b"active" else REFRESH
+                )
+        data.update(observer=state, observed=now)
+        atomic(self.heartbeat, canonical(data))
 
     def xray_unit(self) -> str:
         return TRANSPARENT_XRAY if self.gateway.mode() == "GATEWAY" else XRAY
@@ -528,13 +612,27 @@ class Runtime:
         if approved() != data:
             raise GatewayError("The launch candidate is no longer approved")
         atomic(self.active, data, 0o640, grp.getgrnam("kvazar-xray").gr_gid)
+        self.gateway.check_environment()
         boundary("LAUNCH")
-        self.control("start", self.xray_unit())
-        self.health()
+        try:
+            self.control("start", self.xray_unit())
+            self.health()
+        except (GatewayError, OSError):
+            raise RuntimeUnavailable("XRAY_START_FAILED") from None
+        if not self.check_lan_dns(data):
+            raise RuntimeUnavailable("LAN_DNS_UNREADY")
         if approved() != data:
             raise GatewayError("The running candidate is no longer approved")
         boundary("OPEN_ADMISSION")
         self.gateway.open()
+        try:
+            ready = self.ready_now()
+        except (OSError, GatewayError):
+            ready = False
+        if not ready or (
+            self.gateway.mode() == "GATEWAY" and self.gateway.protection(True) != "intercepting"
+        ):
+            raise RuntimeUnavailable("EARLY_EXIT")
         atomic(self.verified, data)
 
     def management_stop(self) -> None:
@@ -574,6 +672,9 @@ class Runtime:
                     for row in sockets.splitlines()
                 ):
                     return False
+        dns = configured_lan_dns(self.current_bytes())
+        if dns is not None and not self.dns_bound(dns):
+            return False
         return before == self.observe_unit(name, "-p", "MainPID", "--value").strip()
 
     def remove_file(self, path: Path) -> None:
@@ -674,6 +775,52 @@ class Runtime:
             except OSError:
                 time.sleep(0.2)
         raise GatewayError("Xray did not pass listener readiness")
+
+    def check_lan_dns(self, data: bytes) -> bool:
+        address = configured_lan_dns(data)
+        if address is None:
+            return True
+        if not self.dns_bound(address):
+            return False
+        # The managed DNS outbound returns NOTIMP locally for unsupported
+        # query types. No recursive lookup or external dependency is involved.
+        with self.gateway.dns_probe(address):
+            try:
+                for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                    query = (
+                        secrets.token_bytes(2)
+                        + struct.pack("!5H", 256, 1, 0, 0, 0)
+                        + b"\x10"
+                        + secrets.token_hex(8).encode("ascii")
+                        + b"\x07invalid\x00"
+                        + struct.pack("!HH", 16, 1)
+                    )
+                    with socket.socket(socket.AF_INET, kind) as sock:
+                        sock.settimeout(0.6)
+                        sock.bind((address, 0))
+                        sock.connect((address, LAN_DNS_PORT))
+                        if kind == socket.SOCK_STREAM:
+                            sock.sendall(struct.pack("!H", len(query)) + query)
+                            with sock.makefile("rb") as stream:
+                                size = int.from_bytes(stream.read(2), "big")
+                                if not 12 <= size <= 512:
+                                    return False
+                                response = stream.read(size)
+                                if len(response) != size:
+                                    return False
+                        else:
+                            sock.sendall(query)
+                            response = sock.recv(512)
+                        if (
+                            len(response) < 12
+                            or response[:2] != query[:2]
+                            or not response[2] & 128
+                            or response[3] & 15 != 4
+                        ):
+                            return False
+            except OSError:
+                return False
+        return True
 
     def dns_bound(self, address: str) -> bool:
         sockets = command("/usr/bin/ss", "-H", "-ltnu", f"sport = :{LAN_DNS_PORT}")

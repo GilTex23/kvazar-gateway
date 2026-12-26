@@ -203,6 +203,7 @@ class DHCP:
         self.intent = self.path / "intent.json"
         self.settings = self.path / "settings.json"
         self.leases = self.path / "dhcp.leases"
+        self.conflict = self.path / "conflict"
 
     def enrollment(self) -> LanEnrollment:
         _, enrollment = self.runtime.gateway.read()
@@ -237,7 +238,12 @@ class DHCP:
         settings = self.intent_settings()
         if self.config.read_text(encoding="utf-8") != settings.render(enrollment, self.leases):
             raise GatewayError("DHCPv4 configuration does not match the saved intent")
-        check_conflicts(settings.interface)
+        try:
+            check_conflicts(settings.interface)
+        except DHCPConflict:
+            atomic(self.conflict, b"conflict\n")
+            raise
+        self.conflict.unlink(missing_ok=True)
 
     def saved(self) -> Settings | None:
         for path in (self.intent, self.settings):
@@ -394,6 +400,7 @@ class DHCP:
             raise GatewayError("dnsmasq rejected the DHCPv4 configuration")
         check_conflicts(settings.interface)
         self.require_lan_dns(settings, enrollment)
+        self.conflict.unlink(missing_ok=True)
         atomic(self.intent, canonical(asdict(settings)))
         try:
             try:
@@ -462,6 +469,7 @@ class DHCP:
             if self.intent.exists(follow_symlinks=False):
                 safe_path(self.intent)
                 self.intent.unlink()
+                self.conflict.unlink(missing_ok=True)
                 sync_directory(self.path)
             self.runtime.control("disable", DHCPV4)
             self.runtime.register_optional_unit(DHCPV4)

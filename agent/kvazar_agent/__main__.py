@@ -343,6 +343,20 @@ def summary(result: Object, command: str, action: str | None) -> None:
         print("Run requested: " + ("yes" if result["running_requested"] else "no"))
         if result["operating_mode"] == "GATEWAY":
             print(f"Client protection: {result['client_protection']}")
+        if recovery := result.get("recovery"):
+            print(
+                f"Recovery: {recovery['phase']} · {recovery['reason'] or '-'} · attempts {recovery['attempts']} · next {recovery['next_retry_at'] or '-'}"
+            )
+            print(
+                f"Controller: {recovery['controller']} · last completion {recovery['last_completion'] or '-'} · observer {recovery['observer']}"
+            )
+            print(
+                f"Incident: {recovery['interrupted_at'] or '-'} · {recovery['outcome'] or '-'} · recovered {recovery['recovered_at'] or '-'}"
+            )
+            print(
+                f"Forwarding: {recovery['forwarding']['reason'] or '-'} · panel service {recovery['panel_service']}"
+            )
+            print(f"DHCP: {recovery['dhcp']['phase']} · {recovery['dhcp']['reason'] or '-'}")
         print(f"Subscriptions configured: {result['subscriptions']}")
         connection_summary(result["connection"], detailed=False)
         if command == "diagnostics":
@@ -392,7 +406,17 @@ def worker_main() -> int:
         sys.stdout.buffer.write(canonical({"result": run_worker(request)}))
         return 0
     except GatewayError as error:
-        sys.stdout.buffer.write(canonical({"error": str(error)}))
+        from .config import ResolverUnavailable
+
+        # The worker may wrap a plan error with private profile context.
+        if isinstance(error, ResolverUnavailable) or isinstance(
+            error.__context__, ResolverUnavailable
+        ):
+            sys.stdout.buffer.write(
+                canonical({"error": "Host resolver unavailable", "reason": "HOST_DNS_UNAVAILABLE"})
+            )
+        else:
+            sys.stdout.buffer.write(canonical({"error": str(error)}))
         return 1
     except (OSError, UnicodeError, KeyError, TypeError, ValueError):
         sys.stdout.buffer.write(
@@ -504,6 +528,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if argv == ["_worker"]:
             return worker_main()
+        if argv == ["_watchdog"]:
+            from .runtime import NativeLockBusy
+
+            if os.geteuid() != 0:
+                raise GatewayError("Controller supervision requires the registered service")
+            try:
+                with locked():
+                    Runtime().watch_controller()
+            except NativeLockBusy:
+                pass
+            return 0
         if argv == ["_api"]:
             from .management_socket import run
 
@@ -565,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
                     service.serve()
                 except LANResolverUnavailable as error:
                     print(str(error), file=sys.stderr)
-                    return os.EX_TEMPFAIL
+                    # The native controller owns deferred retries, including during boot.
+                    return os.EX_UNAVAILABLE
             return 0
         args = parser().parse_args(argv)
         if os.geteuid() != 0:

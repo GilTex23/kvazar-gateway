@@ -8,6 +8,7 @@ import { useLabels, useLocale } from './locale'
 import { CommandResult, Job } from './operations'
 import { Action, Badge, Card, Dialog, ErrorNotice, Evidence, Fact, Loading, RecoveryLink, TrafficFacts, When } from './ui'
 import { OverviewTraffic } from './metric-chart'
+import { RecoverySummary } from './recovery-status'
 import { ProxyMaintenance } from './proxy-maintenance'
 
 export function Warnings({ codes }: { codes: string[] }) {
@@ -114,7 +115,8 @@ export function Overview() {
   const runtime = status.runtime.state === 'AVAILABLE' ? status.runtime.value : null
   const mode = status.host.effective_mode
   const verified = ready && status.host.phase === 'VERIFIED'
-  const needsAttention = status.warning_codes.length > 0 || !verified || status.health.agent === 'DEGRADED' ||
+  const recovery = status.recovery?.state === 'AVAILABLE' ? status.recovery.value : null
+  const needsAttention = recovery?.outcome === 'PENDING' || recovery?.dhcp.outcome === 'PENDING' || recovery?.forwarding?.outcome === 'PENDING' || status.warning_codes.length > 0 || !verified || status.health.agent === 'DEGRADED' ||
     status.health.refresh === 'DEGRADED' || runtime === 'DEGRADED' || (status.requested_running && runtime === null) ||
     (mode === 'GATEWAY' && (status.protection.state !== 'AVAILABLE' || status.protection.value !== 'INTERCEPTING') && runtime === 'READY')
   const next = !ready
@@ -161,6 +163,7 @@ export function Overview() {
         <Link className="button primary" to={next.to}>{next.action}<Icon name="chevron"/></Link>
       </section>}
     <Warnings codes={status.warning_codes}/>
+    {recovery && <RecoverySummary value={recovery} fresh={ready}/>}
     <OverviewTraffic/>
     <div className="pair">
       <Card title={t('Enrolled IPv4 clients', 'Зарегистрированные клиенты IPv4')}>
