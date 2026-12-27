@@ -809,7 +809,7 @@ the previous protection intent, including across boot.
   trial client's ordinary upstream route. A client's ability to forward
   through a host with IPv4 forwarding off is outside this guarantee.
 
-### RC2 recovery observations
+### Recovery observations after RC1
 
 `status.get` and `GET /api/v1/status` add an observed `recovery` value.
 Clients may omit the section on RC1. Fields are read-only and excluded from

@@ -1069,6 +1069,40 @@ def dhcp_client(interface: str, hostname: str = "") -> None:
         )
 
 
+def verify_rc1_migration(controller: Controller, state: dhcpv4.DHCP) -> None:
+    """Supply real LAN health to a separate process running the frozen RC1 code."""
+    initial = update_runtime.gateway_health(controller)
+    leases = state.active_leases(state.enrollment())[0]
+    samples = 0
+    with subprocess.Popen(
+        (sys.executable, "-IB", str(Path(__file__).with_name("rc1_upgrade.py")), "--stage5"),
+        env={**os.environ, "KVAZAR_DISPOSABLE_VM": "yes"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as migration:
+        assert migration.stdout and migration.stdin
+        try:
+            for line in migration.stdout:
+                if line.strip() != "GATEWAY_HEALTH":
+                    continue
+                mode, xray, dhcp = update_runtime.gateway_health(controller)
+                assert (mode, xray, dhcp) == initial
+                assert state.active_leases(state.enrollment())[0] == leases
+                expect(WAN, ECHO_PORT, "198.51.100.11")
+                expect(WAN_DIRECT, ECHO_PORT, LAN)
+                for protocol in ("udp", "tcp"):
+                    expect_dns("panel.example.invalid", protocol, LAN)
+                print(mode, xray.decode(), dhcp.decode(), file=migration.stdin, flush=True)
+                samples += 1
+            assert migration.wait(timeout=10) == 0 and samples >= 8
+        finally:
+            if migration.poll() is None:
+                migration.kill()
+    assert update_runtime.gateway_health(controller) == initial
+    print(f"RC1 stable migration passed {samples} live LAN checks with unchanged Xray/DHCP PIDs.")
+
+
 def verify_live_app_switch(controller: Controller, state: dhcpv4.DHCP) -> None:
     # Keep real Xray and dnsmasq running. Substitute only the systemd/Compose management operations.
     root = controller.path / "update-fixture"
@@ -1569,6 +1603,8 @@ def verify_dhcpv4(controller: Controller, fixture: str, gateway_state: Object) -
                 assert update_runtime.gateway_health(controller)[2] == dhcp_pid
                 if source_mirror:
                     verify_inventory_upgrade(controller, gateway_state, Path(source_mirror))
+                if os.environ.get("KVAZAR_RC1_UPGRADE") == "yes":
+                    verify_rc1_migration(controller, state)
                 verify_live_app_switch(controller, state)
                 # A dead DHCP process must recover independently of a healthy Xray.
                 before = update_runtime.gateway_health(controller)

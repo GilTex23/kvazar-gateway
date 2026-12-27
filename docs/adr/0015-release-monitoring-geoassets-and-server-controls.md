@@ -44,10 +44,11 @@ intent informs the candidate configuration and remains in effect across a
 verified switch or successful recovery.
 
 The existing managed updater fingerprints the worker and journal sources.
-This release adds reviewed compatible digests for those files. Refresh an
-older managed updater from the owner-reviewed checkout before selecting the
-release. Wait for native operations to finish before managed update or
+This release adds reviewed compatible digests for those files. The refresh procedure
+applies to older controllers that lack these digests. RC1 already carries
+them. Wait for native operations to finish before managed update or
 rollback. The shipped service and tmpfiles templates stay byte-compatible.
 
-Physical resource measurements, real provider transport checks and installed
-ODROID reboot, DHCP and managed Compose transitions remain release gates.
+[ADR 0018](0018-direct-stable-upgrade.md) supersedes the earlier hardware
+gates. Run resource, synthetic transport, reboot, DHCP and installed Compose
+checks in VMs. Track real provider and physical behavior separately.

@@ -1,5 +1,95 @@
 # Verification
 
+## Direct RC1 upgrade
+
+Use a full checkout with the original `v1.0.0-rc.1` tag and the reviewed
+descendant at HEAD. The tests package **committed HEAD**. The test driver
+and administrator helper run from the working tree. A dirty checkout cannot
+qualify the release. All data, subscriptions and origins must be synthetic.
+
+### Offline controller regression
+
+[rc1_upgrade.py](../tests/integration/rc1_upgrade.py) runs on the Python 3.13
+AMD64 and ARM64 CI runners. Run from the repository root as an ordinary
+Linux user with Git. The rootless test substitutes the fixture UID and
+skips parent directory ownership checks. To exercise those checks, run the
+second command only in a disposable Debian 13 VM with a root-owned checkout,
+Python 3.13 with venv support, Git and a protected `/opt`.
+
+```bash
+python3.13 -IB tests/integration/rc1_upgrade.py
+sudo env KVAZAR_DISPOSABLE_VM=yes /usr/bin/python3 -IB tests/integration/rc1_upgrade.py
+```
+
+Run each guest with 1 GiB RAM and no external network adapter. Require
+exit status zero and the final `PASS RC1 stable migration` line. The test
+creates temporary bare refs for protected main, RC1 and the simulated
+stable release, without writing the project repository. It installs and
+imports the controller from the original tag. The original resolver clones
+from the local bare repository through a test-only Git URL substitution.
+
+The two Python environments, staged files, update lock, settings, SQLite
+journal, selector switches and rollback use real storage. The test injects
+service and Docker operations, the web build, native lock location, health
+results and systemd template verification. An exception interrupts the
+switch after only one selector moved. No process availability or guest
+reboot claim follows from this test.
+
+### Controller under live synthetic traffic
+
+Use the [Stage 5 setup](#stage-5-single-client-verification) with a full
+root-owned checkout, Git, Python 3.13, the verified Xray binary and
+dnsmasq. From a disposable Linux VM run the following command.
+
+```bash
+sudo env KVAZAR_STAGE5_DISPOSABLE=yes KVAZAR_DHCPV4_FIXTURE=/usr/sbin/dnsmasq \
+  KVAZAR_RC1_UPGRADE=yes PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 \
+  unshare --mount --net --propagation private -- \
+  /usr/bin/python3 -B tests/integration/stage5_gateway.py /path/to/verified/xray
+```
+
+The supervisor runs the frozen controller in a separate process to avoid
+mixing Python versions of the same modules. At each gateway health request,
+the parent checks the isolated LAN, confirms the two service PIDs and leases,
+probes protected and DIRECT traffic and checks panel DNS over UDP and TCP.
+It returns the observed mode and PIDs to RC1. Require both the RC1 migration
+and Stage 5 pass messages. The test switches the fixture deployment while
+the separate synthetic data plane runs. Testing actual service management
+requires the installed regression below.
+
+### Installed stack regression
+
+[rc1_installed.py](../tests/integration/rc1_installed.py) changes a real
+deployment inside a disposable QEMU or KVM guest. Never run on a live
+gateway. Start with a snapshot for each architecture and saved channel.
+
+1. Use a protected release checkout with the full RC1 history. Provision
+   a separate test-only SSH Git origin at `ssh://USER@127.0.0.1:PORT/opt/test.git`
+   in the guest. Serve only the fixture repository using a temporary key
+   and pinned host key. Put the reviewed descendant on its main branch
+   and point its private `v1.0.0` ref at that commit. Provide build inputs
+   and image access for both releases. Keep the synthetic LAN isolated.
+2. Install the original RC1 managed panel from the tagged source with
+   this update source and SSH config. Seed a synthetic administrator,
+   profile and policies, enroll the isolated LAN, start Xray and managed
+   DHCP and obtain a lease. Keep the fixture quiescent across the run
+   (no scheduled restarts, refreshes or lease renewals). Save a snapshot.
+3. From the separate reviewed release checkout in the guest run the
+   following command with the original RC1 controller still installed.
+
+```bash
+sudo env KVAZAR_DISPOSABLE_VM=yes /usr/bin/python3 -IB tests/integration/rc1_installed.py
+```
+
+Require the final PASS line. The driver exercises prepare, check, guarded
+apply, repeat, rollback and reapplication. It compares the paired records,
+admin verifier, native files, DNS and DHCP settings, lease file, core
+selection and PIDs privately. The original controller checks panel health,
+running images and interception. Revert the guest snapshot afterwards.
+Repeat with the other starting channel. Run the remaining [release checks](release-candidate.md#direct-upgrade-gate)
+separately, including interactive login, client traffic, guest reboot,
+fault injection and resource measurements.
+
 ## Default checks
 
 The GitHub Actions workflow runs Python 3.13 checks on Ubuntu 24.04 AMD64 and

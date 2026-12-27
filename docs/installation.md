@@ -71,6 +71,78 @@ On an interrupted fresh install, retry the same interface, mode, and ports. Use 
 [adoption procedure](#adopt-the-updater-on-an-existing-managed-installation)
 for an established managed installation. [Debian Compose package](https://packages.debian.org/trixie/docker-compose)
 
+## Direct RC1 upgrade through stable
+
+For the owner **after publication and release qualification**. Keep the
+primary Orange Pi on RC1 until then. This path requires an adopted native
+and managed panel pair at `65c8b76`, the original RC1 controller and the
+same protected origin. No reinstall, readoption or controller refresh
+is required. Other controller inventories require separate review.
+
+Have local console access, recovery media, a protected backup and space
+for staging with both image sets retained. Keep the previous local images.
+Finish native jobs and IPv4 confirmation. Check gateway and DHCP health.
+A stopped or degraded GATEWAY cannot switch safely. Do not change router
+settings, core artifacts or network mode to force the update.
+
+Use the verified, root-owned `v1.0.0` source tree (a separate checkout
+or [verified archive](release-candidate.md#prepare-and-verify-an-archive)).
+The helper is supplied with that release. It is absent from the RC1
+checkout. Obtain the full reviewed release commit independently. Run
+from the verified directory. Check for the RC1 revision, `main` or
+`stable`, and `pending: false`.
+
+```bash
+sudo /usr/bin/python3 -IB scripts/migrate_rc1.py status
+```
+
+Keep the same shell for the following commands. Substitute the approved
+40-character commit ID. Preparation verifies the stable target before
+saving the channel. It leaves an existing `stable` selection unchanged.
+
+```bash
+approved='<full reviewed v1.0.0 commit ID>'
+sudo /usr/bin/python3 -IB scripts/migrate_rc1.py prepare "$approved" &&
+  sudo kvazar-gateway update --check
+```
+
+Stop on any error or unexpected `new_revision`. Apply through the
+installed controller with a second revision check before staging.
+
+```bash
+sudo /usr/bin/python3 -IB scripts/migrate_rc1.py apply "$approved" &&
+  sudo /usr/bin/python3 -IB scripts/migrate_rc1.py status
+```
+
+Require `updated` (or `up_to_date` on repeat), the approved revision,
+`stable` and no pending deployment. Verify administrator access, listener
+trust, selected profile, rules, schedules, protected and DIRECT traffic,
+DNS and lease continuity. The independent [observer](offline-recovery.md#independent-timer-observer)
+remains optional and separately registered.
+
+### Recovery after an RC1 migration attempt
+
+Read status and the local update log first. A failed preparation may
+leave the verified channel saved. On `restored` with RC1 current and
+no pending deployment, no further app rollback is needed. If the switch
+is pending or the new pair needs reversal, use the saved local pair.
+
+```bash
+sudo kvazar-gateway rollback
+sudo /usr/bin/python3 -IB scripts/migrate_rc1.py status
+```
+
+`recovered` ends the interrupted operation. `rolled_back` switches to
+the saved predecessor. Verify RC1 and service health before retrying.
+Avoid a second rollback after success because it can switch forward.
+Keep traffic guarded if verification fails. Rollback retains `stable`
+and the current databases. To undo **only** a prior `main` to `stable`
+change on RC1 with matching settings, use the same verified helper.
+
+```bash
+sudo /usr/bin/python3 -IB scripts/migrate_rc1.py restore-main
+```
+
 ## Managed app and panel updates on ODROID
 
 The panel installer records the installed revision and installs the stable
@@ -181,6 +253,11 @@ from the private development history to a new public history requires a
 reviewed migration with its own backup and rollback verification.
 
 ### Migrate a managed ODROID to 1.0.0
+
+This procedure covers older deployments missing reviewed format digests.
+For `v1.0.0-rc.1` follow the [direct stable upgrade procedure](#direct-rc1-upgrade-through-stable).
+The original RC1 controller supports a saved `stable` channel but lacks
+`--show-channel` and `--set-channel`. Qualification is still pending.
 
 After review, use the protected checkout at the exact 1.0.0 revision. Wait
 for pending native operations to finish, then refresh the installed update

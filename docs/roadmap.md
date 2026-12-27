@@ -13,36 +13,67 @@ affect the correctness of the stage being entered.
 | 5 | TPROXY, nftables, policy routing, DNS, IPv6 policy | Completed for the single-client IPv4 slice. The operator verified interception, protection across a physical reboot, and DIRECT cleanup on ODROID-C2 at `566cf9d`. |
 | 6 | Management API for the [web panel scope](web-panel.md), Unix socket, FastAPI, SQLite, Compose, Nginx and configurable local origin | [Contract in review](management-api.md). Verify socket authorization, LAN TLS, port and origin validation, recovery, and Docker independence after agreement. |
 | 7 | UI/UX design and React and TypeScript implementation for the [web panel scope](web-panel.md), including the setup wizard | Architecture and API agreement recorded before frontend work. Verify the P0 user workflows and pass Vitest and Playwright for secure setup, routing policy changes and update/rollback. |
-| 8 | Recovery, backups, hardening, Deployment & Release Manager, and stable release | The [1.0.0 release checklist](release-candidate.md) separates CI, disposable environments and physical hardware. Verify clean installs, Safari on a physical iPhone, the actual Compose lifecycle, ODROID reboot and release signing before publication. |
+| 8 | Recovery, backups, hardening, Deployment & Release Manager, and stable release | In progress on `dev`. Prove the direct RC1 upgrade through `stable` and complete the [1.0.0 checklist](release-candidate.md). Track [physical risks](release-candidate.md#hardware-only-risks) separately. |
 
 ## Stage 8 handoff from v1.0.0-rc.1
 
-Start with P0 recovery tests on `dev`. The field build was `v1.0.0-rc.1`
-(`65c8b76`). Preserve that tag. The proposed next candidate is
-`v1.0.0-rc.2`, followed by further candidates as needed. Publish `v1.0.0`
-only after the [release checklist](release-candidate.md) passes. Test the
-upgrade from RC1 with its installed update controller, including rollback.
-The stable channel skips prerelease tags. Test candidate selection by full
-commit in the supported history on a disposable installation.
-
-The P0 architecture and API have operator approval. Existing release gates
-still apply. Review the [remaining P1 decisions](adr/0017-rc1-follow-up.md)
-before implementing those features.
+The owner committed P0 recovery at `6abfb6b`. Keep the primary Orange Pi
+Zero 3 (1 GiB) on `v1.0.0-rc.1` (`65c8b76`). Preserve the tag and its
+history. The next release is `v1.0.0`. No intermediate
+candidate builds will be published or tagged. The owner alone commits,
+tags, signs and publishes, then updates the board directly through
+`stable` after returning home. See [ADR 0018](adr/0018-direct-stable-upgrade.md).
 
 | Priority | Target | Work |
 | --- | --- | --- |
-| P0 | Next candidate | Native service watchdog, recovery from link loss, independent host routing and DNS, and recovery without the panel. |
-| P1 | 1.0.0 | Optional SMTP alerts configured in the panel, unified DHCP wizard, device identification, usage totals and recent history, and operator recovery instructions. |
+| P0 | First release blocker | Prove direct in-place RC1 migration, configuration preservation, failure recovery, rollback and reapplication without a controller refresh or reinstall. |
+| P0 | Implemented, verification open | Regress link loss, native watchdog, independent host routing and DNS, and recovery without the panel on the upgraded installation. |
+| P1 | 1.0.0 | Unified DHCP wizard, device identification, usage totals and recent history, optional SMTP alerts, operator recovery instructions. |
 | P2 | Proposed 1.1.0 | Hardware watchdog evaluation, longer history, usage alerts and richer identification. |
+
+### Work remaining for 1.0.0
+
+1. **Controller migration implemented on `dev`.** The
+   [administrator procedure](installation.md#direct-rc1-upgrade-through-stable)
+   handles the original `main` default and existing `stable` settings.
+   The [regression fixture](../tests/integration/rc1_upgrade.py) is configured
+   for both CI architectures. Local QEMU guests passed the frozen-controller
+   scenario and a separate loopback SSH CLI check. Stage 5 passed ten
+   live traffic checks during the simulated deployment on WSL with real
+   Xray and DHCP. See the [evidence](release-candidate.md#direct-migration-development-evidence).
+   The primary board's installed controller and channel remain unverified.
+2. **Prove the installed migration.** Run the [installed VM scenario](../tests/integration/rc1_installed.py)
+   and the remaining [direct upgrade gate](release-candidate.md#direct-upgrade-gate)
+   on disposable AMD64 and ARM64 guests with real systemd, Docker Compose,
+   Xray and DHCP. Compare state through success, failure, interruption,
+   reboot, rollback and retry. Record downtime and resource peaks on a
+   1 GiB ARM64 guest. Keep this gate running throughout P1.
+3. **Regress P0 on upgraded guests.** Repeat both field incidents and
+   the watchdog, DHCP, guard and Netplan cases below. Include recovery
+   with the original controller and without the optional observer, then
+   test separate observer registration and removal.
+4. **Complete P1 in compatible slices.** Start with the DHCP workflow,
+   then identity before accounting. Review storage, counter accuracy,
+   retention and rollback. Resolve SMTP delivery and packaging under
+   RC1 constraints. Obtain architecture and API agreement before each
+   new frontend contract. Repeat migration after each slice and verify
+   the [offline procedure](offline-recovery.md).
+5. **Qualify the final revision.** Repeat full local, integration,
+   regression, browser, virtual and hosted suites, clean TEST installations,
+   restore, signing and archive checks. Attach evidence to the exact
+   reviewed revision. Recheck ancestry and source integrity after integration
+   into `main`. Keep the [hardware risk register](release-candidate.md#hardware-only-risks)
+   open for the owner's post-publication assessment. Prior hardware
+   plans confer no authorization for live trials.
 
 ### P0 unattended recovery
 
-The [RC2 audit](rc2-p0-audit.md) and [ADR 0017](adr/0017-rc1-follow-up.md)
-describe the accepted P0 work. The working tree on `dev` preserves prior
+The [P0 audit](rc2-p0-audit.md) and [ADR 0017](adr/0017-rc1-follow-up.md)
+describe the accepted P0 work. The implementation on `dev` preserves prior
 run and pause requests through temporary link loss, bounds service retries,
 and verifies local DNS before opening admission. It includes a separately
 installed observer, external DHCP host preparation and the
-[offline procedure](offline-recovery.md). See the [RC2 local evidence](release-candidate.md#rc2-local-evidence)
+[offline procedure](offline-recovery.md). See the [P0 local evidence](release-candidate.md#p0-local-evidence)
 for results, environments and remaining gates. No live trial was performed.
 
 On Orange Pi Zero 3 (1 GiB, Armbian Trixie ARM64), the operator reported
@@ -62,7 +93,7 @@ carrier and self-DNS checks. The full local pytest run had 244 passes,
 version check. On Ubuntu 26.04 AMD64 in WSL as UID 1000 with Python
 3.14.4 and pytest 9.2.0, all 108 management acceptance, Netplan host,
 DHCPv4 and managed update tests passed. These checks cover the baseline.
-The linked RC2 evidence supersedes these baseline results for local verification.
+The linked P0 evidence supersedes these baseline results for local verification.
 
 1. Reproduce both incidents with injected events, then isolated Linux
    namespaces. Start with `management.py` scheduled recovery and the stop
@@ -76,7 +107,7 @@ The linked RC2 evidence supersedes these baseline results for local verification
 3. Check actual VPN and DIRECT egress, DNS over UDP and TCP, retained and
    new DHCP leases, and local management access after recovery. Record
    downtime, retry count and the last safe error category. Repeat on isolated
-   ARM64 hardware before an explicitly authorized live trial.
+   ARM64 guests with 1 GiB of RAM.
 4. Show the last interruption, reason, next retry and recovery outcome.
    Give operators a short offline recovery guide for both DHCP modes,
    including how to restore router DHCP without two servers. Distinguish
@@ -147,7 +178,8 @@ bindings. A lease alone does not establish current reachability.
 - Validate two clients with known transfers in both directions, including
   simultaneous flows, policy switches and counter resets. Check clock
   changes, midnight, restart, reboot, upgrade, rollback and storage limits.
-  Measure error, CPU, peak RAM and daily SD writes on the 1 GiB board.
+  Measure error, CPU, peak RAM and daily disk writes in a 1 GiB ARM64
+  guest. SD-card behavior remains a physical risk.
 
 ### P2 proposed follow-ups
 
@@ -165,10 +197,10 @@ bindings. A lease alone does not establish current reachability.
 
 ## Stage 8 external DHCP verification
 
-RC2 adds host-path observations and an external-only plan using the existing
+P0 adds host-path observations and an external-only plan using the existing
 Netplan watchdog. Permanent DHCP, self-reference and restore were tested
 with injected Netplan and networkd operations. Real renewal, cold boot
-and console recovery on an isolated Armbian LAN remain open.
+and console recovery remain open in a virtual LAN with Netplan and networkd.
 
 The operator reported that an Orange Pi Zero 3 running Armbian Trixie
 ARM64 and Kvazar v1.0.0-rc.1 received its own IPv4 as the default gateway
@@ -188,7 +220,7 @@ the address but the host still accepted client DHCP options.
 - Verify lease renewal, reboot, interrupted confirmation and rollback in an
   isolated LAN, including the permanent reservation case. Check management
   access, host DNS, upstream reachability and client routing separately.
-  Physical ARM64 verification of this fix remains pending.
+  Track board and router behavior separately after publication.
 
 ## Stage 8 planned unified DHCP wizard
 
@@ -223,7 +255,7 @@ panel installer suites rootless, with 25 passes and two root-only TLS skips.
 Local Git fixtures covered diverged histories, explicit commits and stable
 tag selection. Injected host operations covered CLI channel selection,
 coordinated update and rollback. Clean ARM64 installation, installed Compose
-switching and rollback on ODROID remain open.
+switching and rollback remain open in virtual machines. Keep `dev` off the primary board.
 
 ## Stage 8 public source preparation
 
@@ -248,6 +280,12 @@ and the controller refresh examples in the installation guide.
 
 ## Stage 8 managed controller compatibility
 
+The [RC1 audit](adr/0018-direct-stable-upgrade.md#audit-of-the-rc1-controller)
+and [local results](release-candidate.md#rc1-compatibility-audit) establish
+the current packaging limits. Enforce them before P1 adds code or schema
+changes. The following older ODROID incident explains why a successful
+channel check alone cannot prove compatibility.
+
 On the physical ODROID-C2, the operator reported that the installed controller
 rejected `ff7ae00` to `5e73b8a` during preparation. Refreshing the controller
 from the target checkout allowed that transition. The update reported that
@@ -270,8 +308,7 @@ automatic GeoAssets pair updates, and catalog probes and selection. See the
 and [Management API contract](management-api.md#p1-operations-and-later-gates).
 Verification used the working tree based on `5817b41`. The
 [release checklist](release-candidate.md#monitoring-geoassets-and-server-control-evidence)
-records local and isolated evidence. The hosted release matrix, physical
-hardware acceptance and publication remain pending.
+records local and isolated evidence. The hosted release matrix and publication remain pending.
 
 ## Stage 8 scheduled proxy maintenance
 
@@ -285,7 +322,7 @@ skips. In a separate Debian 13.8 AMD64 WSL2 guest, 119 targeted native and
 managed update tests passed with three curl-dependent skips. The guest also
 verified the protected interval file and the start timestamp and interval
 reset using a transient systemd service. Installed Xray traffic across
-scheduled restarts and the ODROID hardware check remain open.
+scheduled restarts remains open in the VM matrix.
 
 On 2026-12-11 the operator approved editing the restart interval in Overview
 and reading the estimated next restart through the
@@ -305,9 +342,9 @@ records the explicit MAC/IPv4 selection and the scope of the exception.
 Windows validation passed Ruff, Mypy, the production panel build, 246
 Python tests with 86 skips, 11 Vitest tests and 13 Chrome Playwright
 scenarios over loopback HTTPS. Debian WSL2 passed 19 targeted tests and
-calendar checks for Vladivostok and daylight-saving transitions. Physical
-ODROID testing remains open for forwarding traffic through the selected
-exception and for scheduled service restart.
+calendar checks for Vladivostok and daylight-saving transitions. Repeat
+forwarding through the selected exception and scheduled service restart
+on upgraded virtual guests.
 
 ## Stage 2 boundaries
 
@@ -433,7 +470,7 @@ frontend covers the seven P0 areas, secure setup, diagnostics and recovery.
 Availability for administration features follows the verified capability
 baseline. Local Windows and isolated Debian AMD64 checks are recorded in
 [Stage 7 verification](testing.md#stage-7-web-panel). Managed web deployment,
-the physical-client trial and gated P1 acceptance remain open. See the
+virtual client coverage and gated P1 acceptance remain open. See the
 [backend gaps](stage7-integration-gaps.md).
 
 On 2026-12-06, the panel redesign was verified from integrated `main`
@@ -441,8 +478,8 @@ at `04cf3bc` on Windows with Node.js 24 and Chrome against the loopback
 HTTPS fixture. The production build, eight Vitest tests and six Playwright
 scenarios passed. Browser checks covered Overview, Devices, Network and
 Updates at 390 and 1440 CSS pixels, plus keyboard focus, a pending write,
-a device refresh failure and confirmation dialogs. Hardware and deployment
-acceptance remain open. The Updates page follows the
+a device refresh failure and confirmation dialogs. Installed deployment
+acceptance remains open. The Updates page follows the
 [host-managed update boundary](adr/0010-root-owned-git-deployment.md#managed-live-app-deployment).
 
 The [panel address maintenance workflow](panel-address.md) supports a
@@ -464,8 +501,8 @@ URL on isolated Debian AMD64. [Verification details](testing.md#optional-lan-man
 The LAN-routed IPv4 pilot supports inherited routing rules and per-device DIRECT for
 clients that use the ODROID as their gateway. Router DHCP can advertise that
 path through Option 3. Optional Kvazar DHCPv4 uses the same policy with an
-explicit opt-in. The [two-device ODROID trial](lan-gateway-trial.md) is the
-next physical gate, ahead of any shared DHCP change.
+explicit opt-in. The [two-device ODROID trial](lan-gateway-trial.md) remains
+outside the release plan. Keep shared DHCP unchanged.
 
 The panel now exposes LAN plans, forwarding evidence, device policies and
 the optional DHCPv4 lifecycle through typed native operations. Browser
@@ -475,7 +512,7 @@ prepares the selected management listeners and the bootstrap token. Windows brow
 isolated Debian AMD64 checks verified the device-first flow, external DHCP
 guidance, and the optional managed DHCPv4 lifecycle. Debian Compose accepted
 the deployment model. Verify cold installation, elapsed time and installed
-systemd transitions with real Docker on the physical ODROID. See the
+systemd transitions with real Docker on disposable Linux guests. See the
 [verification record](testing.md#stage-7-lan-gateway-follow-up) and the
 [LAN API handoff](lan-management-api.md).
 
@@ -484,9 +521,9 @@ Armbian with Netplan and systemd-networkd. It keeps router DHCP active until
 the operator confirms management readback. A native watchdog handles
 unconfirmed changes before and after reboot. Debian AMD64 checks verified
 the state transitions, package inventory and Netplan generation. A Windows
-browser check verified the panel sequence. The physical gate is a real
-apply, confirmation, reboot and rollback on isolated Armbian ARM64 before
-any shared DHCP cutover. See [guided preparation verification](testing.md#guided-dhcpv4-host-preparation).
+browser check verified the panel sequence. Exercise real Netplan
+apply, confirmation, reboot and rollback in an isolated ARM64 guest.
+A live cutover requires a separate decision. See [guided preparation verification](testing.md#guided-dhcpv4-host-preparation).
 
 Prioritize multi-client IPv4 and entire-network coverage with per-device
 exceptions. Preserve TEST and the single-client enrollment. Plan native
@@ -507,7 +544,7 @@ live router changes. See the [coverage design](networking.md#multi-client-ipv4-a
 | Crash during a switch or revocation | Fault-inject at each durable state transition, including reboots and Docker-independent recovery. |
 | One Ethernet segment creates asymmetric routing or ICMP redirects | Trace a disposable client and the upstream route, then verify observed forwarding and return paths on the authorized lab. |
 | Docker firewall or sysctls alter native forwarding | Exercise both start orders, rule priority conflicts, and rollback under the actual host firewall backend. |
-| Resource and SD-card limits | Measure throughput, CPU/temperature, RAM, and write rate with realistic XHTTP and UDP traffic. |
+| Resource and SD-card limits | Measure throughput, CPU, RAM and write rate with synthetic XHTTP and UDP traffic in VMs. Track thermal and SD effects separately. |
 | Storage or kernel differences across architectures | Verify Xray/GeoAsset distribution, compiled-in and modular TPROXY features, filesystem ownership, and systemd sandboxing on each target. |
 
 ## Open decisions
@@ -515,11 +552,11 @@ live router changes. See the [coverage design](networking.md#multi-client-ipv4-a
 | Confirm before | Decision or evidence needed |
 | --- | --- |
 | Expanded provider coverage | Verify representative GeoAsset categories and provider DNS/address rotation. Check which feeds expose stable profile identifiers. Require explicit selection if a refresh makes the current profile ambiguous. |
-| Profile-driven LAN DNS | Verify the actual provider's resolver policy and client UDP/TCP Option 6 behavior on ODROID. Verify IPv6 and application-managed encrypted DNS separately. |
+| Profile-driven LAN DNS | Test synthetic resolver policies and client UDP/TCP Option 6 behavior in VMs. Defer real provider checks to a separately authorized trial. Verify IPv6 and application-managed encrypted DNS separately. |
 | Network-wide GATEWAY trial | Verify multi-client IPv4 and device exceptions in isolation, including first-hop guard on ODROID loss, DNS/IPv6 bypass controls, Docker coexistence and rollback. Verify the SNR or an independent managed boundary before changing the live LAN. |
 | Wi-Fi-only or wired-only coverage | Verify authoritative segment membership, roaming and device moves, steering and independent guard behavior for both populations. |
 | Stage 6 deployment acceptance | Complete the deployment matrix on Debian AMD64 and ARM64, including actual Compose socket UID mapping, trusted LAN HTTPS and authenticated status after reboot, native traffic during a managed web outage, and GATEWAY coexistence. |
-| Stage 7 release acceptance | Verify the managed panel deployment over trusted LAN HTTPS, then run an explicitly authorized enrolled-client trial. Verify each P1 feature after its backend capability is published. |
+| Stage 7 release acceptance | Verify the managed panel deployment over trusted LAN HTTPS, including enrolled virtual clients. Verify each P1 feature after its backend capability is published. |
 
 ## Requirements in tension
 

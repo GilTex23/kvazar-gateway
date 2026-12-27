@@ -21,6 +21,7 @@ from test_update_https import (  # noqa: F401
 )
 
 from deploy.compose import web_runtime
+from scripts import migrate_rc1
 from scripts.kvazar_install import (
     api,
     host,
@@ -232,6 +233,107 @@ def deployment(
     monkeypatch.setattr(web, "systemctl", lambda *args: calls.append(" ".join(args)))
     monkeypatch.setattr(api, "systemctl", lambda *args: calls.append(" ".join(args)))
     return manager, state, target, calls, ca
+
+
+@pytest.mark.parametrize("channel", ["main", "stable"])
+def test_rc1_prepare_and_undo_preserve_settings_and_previous_release(
+    deployment: tuple[update.Update, update.Selection, update.Release, list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    channel: str,
+) -> None:
+    manager, state, target, calls, _ = deployment
+    monkeypatch.setattr(migrate_rc1, "RC1", state.current.revision)
+    monkeypatch.setattr(migrate_rc1, "safe_roots", lambda _paths: None)
+    previous = update.Selection(state.current, target)
+    update.save(manager.state, asdict(previous))
+    settings = {
+        **update.load(manager.settings),
+        "channel": channel,
+        "source": "git@example.invalid:project/app.git",
+        "ssh_config": "/root/.ssh/fixture.conf",
+        "formats": {"fixture": "a" * 64},
+        "extra": {"value": "preserved"},
+    }
+    update.save(manager.settings, settings)
+    original = manager.settings.read_bytes()
+    receipt = manager.settings.with_name("rc1-channel.json")
+    migrate_rc1.migrate(manager, "status")
+    output = capsys.readouterr().out
+    assert channel in output and "example.invalid" not in output and "fixture" not in output
+
+    def resolve(
+        repo: Path, source: str, selected: str, ref: str | None, *, ssh_config: Path
+    ) -> str:
+        assert source == settings["source"] and ssh_config == Path("/root/.ssh/fixture.conf")
+        assert selected == "stable" and ref is None
+        return target.revision
+
+    monkeypatch.setattr(update_source, "resolve", resolve)
+    monkeypatch.setattr(update_source, "revision", lambda repo, ref: target.revision)
+    monkeypatch.setattr(update_source, "git", lambda *args, **kwargs: state.current.revision)
+    migrate_rc1.migrate(manager, "prepare", target.revision)
+    assert update.load(manager.settings) == {**settings, "channel": "stable"}
+    assert manager.settings.stat().st_mode & 0o777 == 0o600
+    if channel == "main":
+        assert receipt.stat().st_mode & 0o777 == 0o600
+        update.save(manager.settings, {**settings, "channel": "stable", "extra": False})
+        with pytest.raises(InstallError):
+            migrate_rc1.migrate(manager, "restore-main")
+        update.save(manager.settings, {**settings, "channel": "stable"})
+        migrate_rc1.migrate(manager, "restore-main")
+    else:
+        with pytest.raises(InstallError):
+            migrate_rc1.migrate(manager, "restore-main")
+    assert not receipt.exists()
+    assert manager.settings.read_bytes() == original
+    assert update.Selection.read(manager.state) == previous and not calls
+
+
+@pytest.mark.parametrize(
+    "fault", ["tag", "ancestry", "channel", "pending", "revision", "moved", "format"]
+)
+def test_rc1_migration_refuses_before_mutation(
+    deployment: tuple[update.Update, update.Selection, update.Release, list[str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    manager, state, target, calls, _ = deployment
+    base = state.current.revision
+    monkeypatch.setattr(migrate_rc1, "RC1", base if fault != "revision" else "0" * 40)
+    monkeypatch.setattr(migrate_rc1, "safe_roots", lambda _paths: None)
+    if fault == "pending":
+        update.save(manager.state, asdict(update.Selection(state.current, pending=target)))
+    if fault in {"channel", "moved"}:
+        update.save(
+            manager.settings,
+            {**update.load(manager.settings), "channel": "dev" if fault == "channel" else "stable"},
+        )
+    current = manager.settings.read_bytes(), manager.state.read_bytes()
+    approved = target.revision if fault != "format" else "b" * 64
+
+    def resolve(*args: object, **kwargs: object) -> str:
+        return "c" * 40 if fault == "moved" else approved
+
+    monkeypatch.setattr(update_source, "resolve", resolve)
+    monkeypatch.setattr(
+        update_source, "revision", lambda repo, ref: base if fault == "tag" else approved
+    )
+    monkeypatch.setattr(
+        update_source, "git", lambda *args, **kwargs: "" if fault == "ancestry" else base
+    )
+    monkeypatch.setattr(update_source, "archive", lambda *args: pytest.fail("Unexpected staging"))
+    with pytest.raises(InstallError):
+        migrate_rc1.migrate(manager, "apply" if fault == "moved" else "prepare", approved)
+    assert update_source.resolve is resolve
+    assert (manager.settings.read_bytes(), manager.state.read_bytes()) == current
+    assert not manager.settings.with_name("rc1-channel.json").exists() and not calls
+
+
+def test_rc1_rejects_modified_controller(tmp_path: Path) -> None:
+    (tmp_path / "unexpected.py").touch()
+    with pytest.raises(SystemExit, match="original RC1"):
+        migrate_rc1.verify_controller(tmp_path)
 
 
 def test_live_switch_and_rollback_restart_only_the_management_stack(

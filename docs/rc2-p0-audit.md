@@ -1,4 +1,9 @@
-# Stage 8 P0 audit and approved RC2 design
+# Stage 8 P0 audit and approved recovery design
+
+This document preserves the original P0 audit and delivery assumptions.
+[ADR 0018](adr/0018-direct-stable-upgrade.md) supersedes the original release
+gates. Use the [direct upgrade checklist](release-candidate.md#direct-upgrade-gate)
+for stable qualification. The filename is retained for existing links.
 
 Review baseline is `dev` at `77e4b4c`. The agent, backend and systemd
 templates match `v1.0.0-rc.1` at `65c8b76`. The installer and update
@@ -157,7 +162,7 @@ hosts unchanged.
 
 ## Original delivery order and release gates
 
-See the [candidate checklist](release-candidate.md) for completed local checks and remaining evidence.
+See the [release checklist](release-candidate.md) for completed local checks and remaining evidence.
 
 1. Commit deterministic regression tests for the two failure paths first.
    Add loss before, during and after a slot, slow boot, repeated flaps, early

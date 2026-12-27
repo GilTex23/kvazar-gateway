@@ -38,5 +38,6 @@ generation identities plus the numeric stop fence. Older releases can use the
 existing journal tables after rollback and apply their usual approved
 generation checks.
 
-Physical acceptance is open for connection interruption and recovery on the
-ODROID in TEST and in an authorized GATEWAY window.
+Verify connection interruption and recovery in TEST and GATEWAY on
+virtual guests. [ADR 0018](0018-direct-stable-upgrade.md) moves physical
+observations outside the 1.0.0 publication gates.

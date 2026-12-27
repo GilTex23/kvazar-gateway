@@ -1,7 +1,9 @@
 # 0017. Unattended recovery and device observations after RC1
 
-The operator approved the P0 recovery architecture and API additions for
-RC2. SMTP and device work below remain proposals. See the [field record](../roadmap.md#stage-8-handoff-from-v100-rc1)
+The operator approved the P0 recovery architecture and API additions,
+implemented on `dev` at `6abfb6b`. [ADR 0018](0018-direct-stable-upgrade.md)
+sets the direct RC1 to stable release path. SMTP and device work below
+remain proposals. See the [field record](../roadmap.md#stage-8-handoff-from-v100-rc1)
 and [P0 implementation contract](../rc2-p0-audit.md). ADR 0016 continues
 to govern slot selection and subscription checkpoints.
 
@@ -31,7 +33,8 @@ loopback traffic from the enrolled address to its own port 53. Verify the
 exact token-bound rule, remove it in cleanup and recognize it after a crash.
 Use a random name under `.invalid` and an unsupported query type so Xray
 answers locally on both transports. No external availability probe drives
-restarts. Confirm the additional nftables work on the 1 GiB target.
+restarts. Measure the additional nftables work in a 1 GiB ARM64 guest.
+Physical timing remains an open risk.
 
 ## Host path and deployment
 
